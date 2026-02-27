@@ -1,4 +1,4 @@
-import { TileType, type GridPosition, type RoomData } from "shared";
+import { TileType, type GridPosition, type LanternData, type RoomData } from "shared";
 
 export interface MapGenConfig {
   width: number;
@@ -11,6 +11,14 @@ export interface MapGenConfig {
   breachThreshold: number;       // sigmoid midpoint: region ratio at which breach probability is 50% (lower = breach more)
   enemyCount: number;
   minEnemyDistance: number;     // minimum manhattan distance from player for enemy spawns
+  lanternCount: number;         // number of lanterns to place
+  lanternRadius: [number, number]; // [min, max] light radius in tiles
+  lanternColor: number;         // hex color for lanterns
+  lanternMinSpacing: number;    // minimum manhattan distance between lanterns
+  emberCount: number;            // number of pre-lit red ember lanterns
+  emberRadius: [number, number]; // [min, max] light radius for embers
+  emberColor: number;            // hex color for ember lanterns
+  emberMinPlayerDist: number;    // minimum manhattan distance from player
   seed: number;
 }
 
@@ -344,10 +352,70 @@ export function generateRoom(config: MapGenConfig): RoomData {
     enemySpawns = [...enemySpawns, ...remaining.slice(0, enemyCount - enemySpawns.length)];
   }
 
+  // 9. Place ember lanterns first — pre-lit, far from player
+  const { emberCount, emberRadius, emberColor, emberMinPlayerDist } = config;
+  const lanterns: LanternData[] = [];
+  const spawnOccupied = new Set([
+    `${playerSpawn.x},${playerSpawn.y}`,
+    ...enemySpawns.map((s) => `${s.x},${s.y}`),
+  ]);
+  const emberCandidates = allReachable
+    .filter(
+      (p) => !spawnOccupied.has(`${p.x},${p.y}`) &&
+             manhattan(p, playerSpawn) >= emberMinPlayerDist,
+    )
+    .sort((a, b) => manhattan(b, playerSpawn) - manhattan(a, playerSpawn));
+
+  // Pick from the farthest tiles, but shuffle the top candidates for variety
+  const topEmberPool = emberCandidates.slice(0, Math.max(emberCount * 5, 20));
+  shuffle(topEmberPool, rng);
+
+  for (const pos of topEmberPool) {
+    if (lanterns.length >= emberCount) break;
+
+    const tooClose = lanterns.some(
+      (l) => manhattan(l.pos, pos) < 6,
+    );
+    if (tooClose) continue;
+
+    lanterns.push({
+      pos: { ...pos },
+      radius: randInt(rng, emberRadius[0], emberRadius[1]),
+      color: emberColor,
+      lit: true,
+    });
+  }
+
+  // 10. Place regular lanterns — spaced apart from each other AND from embers
+  const { lanternCount, lanternRadius, lanternColor, lanternMinSpacing } = config;
+  const lanternCandidates = allReachable.filter(
+    (p) => !spawnOccupied.has(`${p.x},${p.y}`),
+  );
+  shuffle(lanternCandidates, rng);
+
+  let regularPlaced = 0;
+  for (const pos of lanternCandidates) {
+    if (regularPlaced >= lanternCount) break;
+
+    const tooClose = lanterns.some(
+      (l) => manhattan(l.pos, pos) < lanternMinSpacing,
+    );
+    if (tooClose) continue;
+
+    lanterns.push({
+      pos: { ...pos },
+      radius: randInt(rng, lanternRadius[0], lanternRadius[1]),
+      color: lanternColor,
+      lit: false,
+    });
+    regularPlaced++;
+  }
+
   return {
     width,
     height,
     tiles,
     spawns: [playerSpawn, ...enemySpawns],
+    lanterns,
   };
 }

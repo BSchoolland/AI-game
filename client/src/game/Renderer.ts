@@ -1,20 +1,55 @@
-import { Application, Container, Graphics, Sprite, Text, Ticker } from "pixi.js";
+import { Application, Container, Graphics, RenderTexture, Sprite, Text, Texture, Ticker } from "pixi.js";
 import type { Entity } from "./Entity.js";
 import type { MoveStyle, PathStep } from "./Entity.js";
 import type { Room } from "./Room.js";
 import type { TurnManager } from "./TurnManager.js";
 import { getTileTexture } from "./SpriteSheet.js";
-import type { EntityId, GridPosition } from "shared";
+import type { EntityId, GridPosition, LanternData } from "shared";
 
 import { TILE_SIZE } from "./constants.js";
 
 const SPRITE_SCALE = TILE_SIZE / 16; // 16px sprites → 48px tiles
 const ANIM_DURATION = 0.45; // seconds per entity
 
+const AMBIENT_LIGHT = 0.06; // minimum brightness in unlit areas
+
 const COLORS = {
   hudBg: 0x000000,
   hudText: 0xffffff,
 };
+
+/** Cache of radial gradient textures keyed by "radius-color". */
+const gradientCache = new Map<string, Texture>();
+
+/** Create a radial gradient texture using Canvas2D. */
+function createLightTexture(radiusPx: number, color: number): Texture {
+  const key = `${radiusPx}-${color}`;
+  const cached = gradientCache.get(key);
+  if (cached) return cached;
+
+  const size = radiusPx * 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+
+  const r = (color >> 16) & 0xff;
+  const g = (color >> 8) & 0xff;
+  const b = color & 0xff;
+
+  const grad = ctx.createRadialGradient(radiusPx, radiusPx, 0, radiusPx, radiusPx, radiusPx);
+  grad.addColorStop(0, `rgba(${r},${g},${b},1)`);
+  grad.addColorStop(0.3, `rgba(${r},${g},${b},0.7)`);
+  grad.addColorStop(0.7, `rgba(${r},${g},${b},0.2)`);
+  grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  const texture = Texture.from({ resource: canvas, antialias: false });
+  gradientCache.set(key, texture);
+  return texture;
+}
 
 interface EntityVisual {
   container: Container;
@@ -32,7 +67,11 @@ export class Renderer {
   private worldContainer: Container;
   private tileLayer: Container;
   private gridLayer: Graphics;
+  private lanternLayer: Container;
   private entityLayer: Container;
+  private lightContainer: Container;
+  private lightRenderTexture: RenderTexture | null = null;
+  private lightSprite: Sprite;
   private cursorLayer: Graphics;
   private hudLayer: Container;
   private turnText: Text;
@@ -48,6 +87,9 @@ export class Renderer {
   /** Track room dimensions so we only rebuild tiles when the room changes. */
   private lastRoomKey = "";
 
+  /** Static light sources from the room. */
+  private lanterns: LanternData[] = [];
+
   constructor(app: Application) {
     this.app = app;
 
@@ -60,8 +102,17 @@ export class Renderer {
     this.gridLayer = new Graphics();
     this.worldContainer.addChild(this.gridLayer);
 
+    this.lanternLayer = new Container();
+    this.worldContainer.addChild(this.lanternLayer);
+
     this.entityLayer = new Container();
     this.worldContainer.addChild(this.entityLayer);
+
+    // Lighting: off-screen container rendered to a texture, displayed with multiply blend
+    this.lightContainer = new Container();
+    this.lightSprite = new Sprite();
+    this.lightSprite.blendMode = "multiply";
+    this.worldContainer.addChild(this.lightSprite);
 
     this.cursorLayer = new Graphics();
     this.worldContainer.addChild(this.cursorLayer);
@@ -103,6 +154,7 @@ export class Renderer {
 
     this.worldWidth = room.width * TILE_SIZE;
     this.worldHeight = room.height * TILE_SIZE;
+    this.lanterns = room.data.lanterns;
 
     this.tileLayer.removeChildren();
     for (let y = 0; y < room.height; y++) {
@@ -127,7 +179,44 @@ export class Renderer {
       }
     }
 
+    this.drawLanternSprites();
     this.rescale();
+  }
+
+  /** Draw placeholder lantern sprites. Rebuilds every call to reflect lit state changes. */
+  drawLanternSprites(): void {
+    this.lanternLayer.removeChildren();
+    const S = TILE_SIZE; // 48
+    for (const lantern of this.lanterns) {
+      const cx = lantern.pos.x * S + S / 2;
+      const cy = lantern.pos.y * S + S / 2;
+      const g = new Graphics();
+
+      // Base/stand (shared between lit and unlit)
+      g.rect(cx - S * 0.2, cy + S * 0.15, S * 0.4, S * 0.2).fill(0x665544);
+      g.rect(cx - S * 0.06, cy - S * 0.2, S * 0.12, S * 0.35).fill(0x776655);
+      g.rect(cx - S * 0.18, cy - S * 0.25, S * 0.36, S * 0.08).fill(0x665544);
+
+      if (lantern.lit) {
+        // Derive a brighter variant for the flame body
+        const lr = (lantern.color >> 16) & 0xff;
+        const lg = (lantern.color >> 8) & 0xff;
+        const lb = lantern.color & 0xff;
+        const bright =
+          (Math.min(lr + 60, 255) << 16) |
+          (Math.min(lg + 60, 255) << 8) |
+          Math.min(lb + 20, 255);
+
+        // Outer glow
+        g.circle(cx, cy - S * 0.28, S * 0.3).fill({ color: lantern.color, alpha: 0.35 });
+        // Flame body
+        g.circle(cx, cy - S * 0.3, S * 0.18).fill(bright);
+        // Bright core
+        g.circle(cx, cy - S * 0.3, S * 0.08).fill(0xffffff);
+      }
+
+      this.lanternLayer.addChild(g);
+    }
   }
 
   /** Ensure a persistent visual exists for each entity, create/remove as needed. */
@@ -183,7 +272,7 @@ export class Renderer {
   }
 
   /** Animate a single entity along its path. */
-  private animateEntity(entity: Entity): Promise<void> {
+  private animateEntity(entity: Entity, allEntities: Entity[]): Promise<void> {
     const visual = this.entityVisuals.get(entity.id);
     if (!visual || entity.path.length <= 1) return Promise.resolve();
 
@@ -219,6 +308,7 @@ export class Renderer {
         const t = Math.min(elapsed / totalDuration, 1);
 
         this.applyPathPosition(visual, path, segDurations, totalDuration, elapsed);
+        this.updateLighting(allEntities);
 
         if (t >= 1) {
           this.app.ticker.remove(onTick);
@@ -319,8 +409,12 @@ export class Renderer {
     visual.container.alpha = 1;
   }
 
-  /** Animate all entities along their recorded paths, one at a time. */
-  async animateTurn(entities: Entity[]): Promise<void> {
+  /** Animate all entities along their recorded paths, one at a time.
+   *  Optional `onEntityDone` fires after each entity finishes animating. */
+  async animateTurn(
+    entities: Entity[],
+    onEntityDone?: (entity: Entity) => void,
+  ): Promise<void> {
     this.ensureVisuals(entities);
 
     // Snap non-moving entities to current positions
@@ -338,7 +432,8 @@ export class Renderer {
 
     // Animate each entity sequentially
     for (const entity of entities) {
-      await this.animateEntity(entity);
+      await this.animateEntity(entity, entities);
+      onEntityDone?.(entity);
     }
   }
 
@@ -421,10 +516,89 @@ export class Renderer {
     this.hpText.text = `HP: ${p.hp}/${p.maxHp}`;
   }
 
+  /** Rebuild the light map render texture and redraw all light sources. */
+  updateLighting(entities: Entity[]): void {
+    if (this.worldWidth === 0 || this.worldHeight === 0) return;
+
+    // (Re)create render texture if dimensions changed
+    if (
+      !this.lightRenderTexture ||
+      this.lightRenderTexture.width !== this.worldWidth ||
+      this.lightRenderTexture.height !== this.worldHeight
+    ) {
+      this.lightRenderTexture?.destroy(true);
+      this.lightRenderTexture = RenderTexture.create({
+        width: this.worldWidth,
+        height: this.worldHeight,
+      });
+      this.lightSprite.texture = this.lightRenderTexture;
+    }
+
+    // Rebuild light container: ambient base + one sprite per light source
+    this.lightContainer.removeChildren();
+
+    // Ambient fill — dark grey so unlit areas aren't pure black
+    const ambientBg = new Graphics();
+    const amb = Math.round(AMBIENT_LIGHT * 255);
+    ambientBg.rect(0, 0, this.worldWidth, this.worldHeight).fill(
+      (amb << 16) | (amb << 8) | amb,
+    );
+    this.lightContainer.addChild(ambientBg);
+
+    // Add a light sprite for each entity that emits light
+    for (const entity of entities) {
+      if (entity.lightRadius <= 0) continue;
+
+      const radiusPx = entity.lightRadius * TILE_SIZE;
+      const texture = createLightTexture(radiusPx, entity.lightColor);
+      const sprite = new Sprite(texture);
+      sprite.blendMode = "add";
+
+      // Get the visual's current pixel position (follows animations)
+      const visual = this.entityVisuals.get(entity.id);
+      let px: number;
+      let py: number;
+      if (visual) {
+        px = visual.container.position.x + TILE_SIZE / 2;
+        py = visual.container.position.y + TILE_SIZE / 2;
+      } else {
+        px = entity.pos.x * TILE_SIZE + TILE_SIZE / 2;
+        py = entity.pos.y * TILE_SIZE + TILE_SIZE / 2;
+      }
+
+      sprite.anchor.set(0.5);
+      sprite.position.set(px, py);
+      this.lightContainer.addChild(sprite);
+    }
+
+    // Add lit lantern light sources
+    for (const lantern of this.lanterns) {
+      if (!lantern.lit) continue;
+      const radiusPx = lantern.radius * TILE_SIZE;
+      const texture = createLightTexture(radiusPx, lantern.color);
+      const sprite = new Sprite(texture);
+      sprite.blendMode = "add";
+      sprite.anchor.set(0.5);
+      sprite.position.set(
+        lantern.pos.x * TILE_SIZE + TILE_SIZE / 2,
+        lantern.pos.y * TILE_SIZE + TILE_SIZE / 2,
+      );
+      this.lightContainer.addChild(sprite);
+    }
+
+    // Render light container into the texture
+    this.app.renderer.render({
+      container: this.lightContainer,
+      target: this.lightRenderTexture,
+      clear: true,
+    });
+  }
+
   /** Full redraw — call after each turn. */
   refresh(room: Room, turnManager: TurnManager): void {
     this.drawRoom(room);
     this.syncEntityPositions(turnManager.allEntities);
+    this.updateLighting(turnManager.allEntities);
     this.updateHud(turnManager);
   }
 }

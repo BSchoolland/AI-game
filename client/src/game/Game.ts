@@ -108,7 +108,19 @@ export class Game {
 
     this.renderer.drawRoom(room);
     this.renderer.updateHud(this.turnManager);
-    await this.renderer.animateTurn(this.turnManager.allEntities);
+    await this.renderer.animateTurn(this.turnManager.allEntities, (entity) => {
+      if (entity !== player) return;
+      // Light lanterns the instant the player finishes moving (before enemies animate)
+      let lanternsChanged = false;
+      for (const step of player.path) {
+        if (room.lightLanternAt(step.pos)) lanternsChanged = true;
+      }
+      if (room.lightLanternAt(player.pos)) lanternsChanged = true;
+      if (lanternsChanged) {
+        this.renderer.drawLanternSprites();
+        this.renderer.updateLighting(this.turnManager.allEntities);
+      }
+    });
 
     // Clear paths and snap to final positions
     for (const entity of this.turnManager.allEntities) {

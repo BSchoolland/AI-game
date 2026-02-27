@@ -31,6 +31,11 @@ export class Entity {
   speed: number;
   path: PathStep[] = [];
 
+  /** Light emission — 0 = no light. Radius in tiles. */
+  lightRadius = 0;
+  /** Light color (hex). */
+  lightColor = 0xffffff;
+
   constructor(
     entityType: EntityType,
     pos: GridPosition,
@@ -181,6 +186,8 @@ export class Entity {
 export class Player extends Entity {
   constructor(pos: GridPosition) {
     super("player", pos, { hp: 10, maxHp: 10, name: "Player" }, 0xe94560);
+    this.lightRadius = 6;
+    this.lightColor = 0xffeedd;
   }
 }
 
