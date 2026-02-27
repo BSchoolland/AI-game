@@ -27,45 +27,63 @@ export class Room {
   }
 }
 
-export function createTestRoom(): Room {
-  const W = 24;
-  const H = 18;
+/**
+ * Parse a visual string map into a tile grid.
+ * '#' = Wall, '.' = Floor, 'P' = Floor + player spawn,
+ * digits '1'-'9' = Floor + enemy spawn (ordered by digit).
+ */
+function parseMap(lines: string[]): { tiles: TileType[][]; spawns: GridPosition[] } {
+  const spawnMap: { digit: number; pos: GridPosition }[] = [];
   const tiles: TileType[][] = [];
 
-  for (let y = 0; y < H; y++) {
+  for (let y = 0; y < lines.length; y++) {
     const row: TileType[] = [];
-    for (let x = 0; x < W; x++) {
-      const isEdge = x === 0 || x === W - 1 || y === 0 || y === H - 1;
-      row.push(isEdge ? TileType.Wall : TileType.Floor);
+    for (let x = 0; x < lines[y].length; x++) {
+      const ch = lines[y][x];
+      if (ch === "#") {
+        row.push(TileType.Wall);
+      } else {
+        row.push(TileType.Floor);
+        if (ch === "P") {
+          spawnMap.push({ digit: 0, pos: { x, y } });
+        } else if (ch >= "1" && ch <= "9") {
+          spawnMap.push({ digit: Number(ch), pos: { x, y } });
+        }
+      }
     }
     tiles.push(row);
   }
 
-  // Interior walls — upper-left L-shape
-  tiles[3][6] = TileType.Wall;
-  tiles[3][7] = TileType.Wall;
-  tiles[3][8] = TileType.Wall;
-  tiles[4][6] = TileType.Wall;
-  tiles[5][6] = TileType.Wall;
+  spawnMap.sort((a, b) => a.digit - b.digit);
+  return { tiles, spawns: spawnMap.map((s) => s.pos) };
+}
 
-  // Interior walls — lower-right L-shape
-  tiles[7][15] = TileType.Wall;
-  tiles[8][15] = TileType.Wall;
-  tiles[9][15] = TileType.Wall;
-  tiles[9][16] = TileType.Wall;
-  tiles[9][17] = TileType.Wall;
-
-  // A couple of pillars
-  tiles[8][4] = TileType.Wall;
-  tiles[12][10] = TileType.Wall;
-  tiles[5][19] = TileType.Wall;
-
-  const spawns: GridPosition[] = [
-    { x: 4, y: 9 },   // player
-    { x: 18, y: 3 },  // slime 1
-    { x: 10, y: 14 }, // slime 2
-    { x: 20, y: 12 }, // slime 3
+export function createTestRoom(): Room {
+  // 24x18 maze — P = player, 1 = tracker
+  const map = [
+    "########################",
+    "#P.#.......#..........#",
+    "#..#.#####.#.########.#",
+    "#..#.#...#.#.#......#.#",
+    "#..#.#.#.#.#.#.####.#.#",
+    "#....#.#.#...#....#.#.#",
+    "####.#.#.#####.##.#.#.#",
+    "#....#.#.......#..#...#",
+    "#.####.#########.##.###",
+    "#.#....#.........#....#",
+    "#.#.####.#######.####.#",
+    "#.#......#.....#......#",
+    "#.########.###.######.#",
+    "#..........#.#........#",
+    "#.########.#.#.######.#",
+    "#.#......#...#.#....#.#",
+    "#.#......#...#......#1#",
+    "########################",
   ];
+
+  const { tiles, spawns } = parseMap(map);
+  const W = map[0].length;
+  const H = map.length;
 
   return new Room({ width: W, height: H, tiles, spawns });
 }

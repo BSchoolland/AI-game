@@ -1,6 +1,6 @@
 import type { Application } from "pixi.js";
 import { Player } from "./Entity.js";
-import { SlimeEnemy } from "./enemies/SlimeEnemy.js";
+import { TrackerEnemy } from "./enemies/TrackerEnemy.js";
 import type { InputProvider } from "./InputManager.js";
 import { KeyboardInputProvider } from "./InputManager.js";
 import { Renderer } from "./Renderer.js";
@@ -27,7 +27,7 @@ export class Game {
     const spawns = room.data.spawns;
 
     const player = new Player(spawns[0]);
-    const enemies = spawns.slice(1).map((pos) => new SlimeEnemy(pos));
+    const enemies = spawns.slice(1).map((pos) => new TrackerEnemy(pos));
 
     const turnManager = new TurnManager(room, player, enemies);
     const renderer = new Renderer(app);
