@@ -49,6 +49,8 @@ export class Game {
 
   static create(app: Application, inputProvider?: InputProvider): Game {
     const roomData = generateRoom({
+      width: 20,
+      height: 11,
       ...MAP_PRESETS.caves,
       seed: Date.now(),
     });
@@ -357,6 +359,8 @@ export class Game {
   private nextLevel(): void {
     this.level++;
     const roomData = generateRoom({
+      width: 15,
+      height: 10,
       ...MAP_PRESETS.caves,
       seed: Date.now(),
     });

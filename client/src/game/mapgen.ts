@@ -10,7 +10,7 @@ export interface MapGenConfig {
   boulderSize: [number, number]; // [min, max] radius of each boulder cluster
   breachThreshold: number;       // sigmoid midpoint: region ratio at which breach probability is 50% (lower = breach more)
   enemyCount: number;
-  minEnemyDistance: number;     // minimum manhattan distance from player for enemy spawns
+  minEnemyDistancePct: number;  // 0-1, minimum manhattan distance from player as fraction of map width
   lanternCount: number;         // number of lanterns to place
   lanternRadius: [number, number]; // [min, max] light radius in tiles
   lanternColor: number;         // hex color for lanterns
@@ -58,7 +58,8 @@ function shuffle<T>(arr: T[], rng: () => number): T[] {
 // --- Generator ---
 
 export function generateRoom(config: MapGenConfig): RoomData {
-  const { width, height, wallDensity, wallLength, wallBends, boulderDensity, boulderSize, breachThreshold, enemyCount, minEnemyDistance, seed } = config;
+  const { width, height, wallDensity, wallLength, wallBends, boulderDensity, boulderSize, breachThreshold, enemyCount, minEnemyDistancePct, seed } = config;
+  const minEnemyDistance = Math.floor(minEnemyDistancePct * width);
   const rng = createRng(seed);
 
   // 1. Initialize grid: floor interior, wall border
