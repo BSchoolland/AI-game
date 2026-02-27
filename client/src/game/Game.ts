@@ -1,7 +1,9 @@
 import type { Application } from "pixi.js";
 import { Direction, TileType, directionToDelta, type GridPosition } from "shared";
 import { Player, type Enemy, type Entity } from "./Entity.js";
+import { SlimeEnemy } from "./enemies/SlimeEnemy.js";
 import { TrackerEnemy } from "./enemies/TrackerEnemy.js";
+import { WispEnemy } from "./enemies/WispEnemy.js";
 import type { InputProvider } from "./InputManager.js";
 import { KeyboardInputProvider } from "./InputManager.js";
 import { Renderer } from "./Renderer.js";
@@ -10,7 +12,7 @@ import { MAP_PRESETS } from "./mapPresets.js";
 import { Room } from "./Room.js";
 import { TurnManager } from "./TurnManager.js";
 import { findFullPath } from "./pathfinding.js";
-import type { AttackResult, DefenseType } from "./CombatSystem.js";
+import type { AttackResult } from "./CombatSystem.js";
 
 const MAX_MOVE_STEPS = 3;
 
@@ -54,7 +56,7 @@ export class Game {
     const spawns = room.data.spawns;
 
     const player = new Player(spawns[0]);
-    const enemies = spawns.slice(1).map((pos) => new TrackerEnemy(pos));
+    const enemies = Game.spawnEnemies(spawns.slice(1));
 
     const turnManager = new TurnManager(room, player, enemies);
     const renderer = new Renderer(app);
@@ -92,7 +94,7 @@ export class Game {
   /** Full player attack flow with visuals: button → dice → lunge → damage. */
   private async playerAttackFlow(target: Entity): Promise<void> {
     // Show "Attack [name]" button and wait for confirmation
-    await this.renderer.showAttackButton(target.stats.name);
+    await this.renderer.showActionButton(`Attack ${target.stats.name}`);
 
     // Compute attack (sync)
     const result = this.turnManager.playerAttack(target);
@@ -155,17 +157,17 @@ export class Game {
     await this.renderer.animateLungeOut(enemy.id, attack.targetPos);
 
     // Resolve defense
-    const options = this.turnManager.combat.getDefenseOptions(player);
-    if (options.length > 0) {
-      // Prompt player for defense choice
-      const choice = await this.promptPlayerDefense(options);
+    const hasBlock = player.stats.blockAccuracy != null && player.stats.blockAccuracy > 0;
+    if (hasBlock) {
+      // Show block button — spacebar/click to confirm
+      await this.renderer.showActionButton(`Block ${enemy.stats.name}`);
 
       // Resolve defense (sync — rolls dice, applies damage)
-      this.turnManager.combat.resolveDefense(attack, choice, player);
+      this.turnManager.combat.resolveDefense(attack, "block", player);
 
       // Show defense dice animation
       const def = attack.defense;
-      await this.renderer.animateDiceRoll(def.roll!, choice === "dodge" ? "Dodge" : "Block", def.accuracy!, def.success);
+      await this.renderer.animateDiceRoll(def.roll!, "Block", def.accuracy!, def.success, "BLOCKED", "FAILED");
     } else {
       // No defense options — apply raw damage
       this.turnManager.combat.resolveNoDefense(attack, player);
@@ -175,47 +177,6 @@ export class Game {
     await this.renderer.animateLungeBack(enemy.id, attack.attackerPos, attack);
   }
 
-  /** Prompt the player to choose a defense type. Shows buttons + listens for keyboard. */
-  private promptPlayerDefense(options: DefenseType[]): Promise<DefenseType> {
-    const stats = this.turnManager.player.stats;
-
-    // If only one option, auto-select it (no buttons needed)
-    if (options.length === 1) {
-      return Promise.resolve(options[0]);
-    }
-
-    return new Promise<DefenseType>((resolve) => {
-      let resolved = false;
-      const cleanup = () => {
-        if (resolved) return;
-        resolved = true;
-        this.renderer.hideDefenseChoice();
-        document.removeEventListener("keydown", onKey);
-      };
-
-      const onKey = (e: KeyboardEvent) => {
-        const key = e.key.toLowerCase();
-        if ((key === "1" || key === "d") && options.includes("dodge")) {
-          cleanup();
-          resolve("dodge");
-        } else if ((key === "2" || key === "b") && options.includes("block")) {
-          cleanup();
-          resolve("block");
-        }
-      };
-
-      document.addEventListener("keydown", onKey);
-
-      // Show clickable buttons via renderer
-      this.renderer.showDefenseChoice(options, stats).then((choice) => {
-        if (!resolved) {
-          resolved = true;
-          document.removeEventListener("keydown", onKey);
-          resolve(choice);
-        }
-      });
-    });
-  }
 
   // ==========================================================================
   // Input Handling
@@ -403,7 +364,7 @@ export class Game {
     const spawns = room.data.spawns;
 
     const player = new Player(spawns[0]);
-    const enemies = spawns.slice(1).map((pos) => new TrackerEnemy(pos));
+    const enemies = Game.spawnEnemies(spawns.slice(1));
 
     this.turnManager = new TurnManager(room, player, enemies);
     this.turnManager.onPlayerDeath = () => {
@@ -441,6 +402,24 @@ export class Game {
         this.renderer.drawPathPreview(this.plannedPath);
       }
     }
+  }
+
+  /** Build the enemy roster from available spawn points. */
+  private static spawnEnemies(spawns: GridPosition[]): Enemy[] {
+    // Enemy template order: wisp, slime x3, tracker x2, then trackers for overflow
+    const factories: Array<(pos: GridPosition) => Enemy> = [
+      (pos) => new WispEnemy(pos),
+      (pos) => new SlimeEnemy(pos),
+      (pos) => new SlimeEnemy(pos),
+      (pos) => new SlimeEnemy(pos),
+      (pos) => new TrackerEnemy(pos),
+      (pos) => new TrackerEnemy(pos),
+    ];
+
+    return spawns.map((pos, i) => {
+      const factory = i < factories.length ? factories[i] : (p: GridPosition) => new TrackerEnemy(p);
+      return factory(pos);
+    });
   }
 
   destroy(): void {

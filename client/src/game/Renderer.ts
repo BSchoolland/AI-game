@@ -43,9 +43,9 @@ const COLORS = {
 /** Cache of radial gradient textures keyed by "radius-color". */
 const gradientCache = new Map<string, Texture>();
 
-/** Create a radial gradient texture using Canvas2D. */
-function createLightTexture(radiusPx: number, color: number): Texture {
-  const key = `${radiusPx}-${color}`;
+/** Create a radial gradient texture using Canvas2D. Intensity scales alpha (0–1). */
+function createLightTexture(radiusPx: number, color: number, intensity = 1): Texture {
+  const key = `${radiusPx}-${color}-${intensity}`;
   const cached = gradientCache.get(key);
   if (cached) return cached;
 
@@ -58,11 +58,12 @@ function createLightTexture(radiusPx: number, color: number): Texture {
   const r = (color >> 16) & 0xff;
   const g = (color >> 8) & 0xff;
   const b = color & 0xff;
+  const i = Math.max(0, Math.min(1, intensity));
 
   const grad = ctx.createRadialGradient(radiusPx, radiusPx, 0, radiusPx, radiusPx, radiusPx);
-  grad.addColorStop(0, `rgba(${r},${g},${b},1)`);
-  grad.addColorStop(0.3, `rgba(${r},${g},${b},0.7)`);
-  grad.addColorStop(0.7, `rgba(${r},${g},${b},0.2)`);
+  grad.addColorStop(0, `rgba(${r},${g},${b},${i})`);
+  grad.addColorStop(0.3, `rgba(${r},${g},${b},${0.7 * i})`);
+  grad.addColorStop(0.7, `rgba(${r},${g},${b},${0.2 * i})`);
   grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
 
   ctx.fillStyle = grad;
@@ -755,7 +756,7 @@ export class Renderer {
       if (entity.lightRadius <= 0) continue;
 
       const radiusPx = entity.lightRadius * TILE_SIZE;
-      const texture = createLightTexture(radiusPx, entity.lightColor);
+      const texture = createLightTexture(radiusPx, entity.lightColor, entity.lightIntensity);
       const sprite = new Sprite(texture);
       sprite.blendMode = "add";
 
@@ -794,7 +795,7 @@ export class Renderer {
     // Add sprite-less light sources
     for (const light of this.lights) {
       const radiusPx = light.radius * TILE_SIZE;
-      const texture = createLightTexture(radiusPx, light.color);
+      const texture = createLightTexture(radiusPx, light.color, light.intensity ?? 1);
       const sprite = new Sprite(texture);
       sprite.blendMode = "add";
       sprite.anchor.set(0.5);
@@ -971,7 +972,7 @@ export class Renderer {
   }
 
   /** Animate a 2d6 dice roll with tumbling, result indicator, and hold. */
-  animateDiceRoll(roll: Roll2d6Result, label: string, target: number, success: boolean): Promise<void> {
+  animateDiceRoll(roll: Roll2d6Result, label: string, target: number, success: boolean, successLabel = "HIT", failLabel = "MISS"): Promise<void> {
     const cx = this.worldWidth / 2;
     const cy = this.worldHeight / 2 - 30;
     const diceSize = 44;
@@ -1063,7 +1064,7 @@ export class Renderer {
         drawDiceBg(die1Bg, cx - gap / 2 - diceSize, borderColor);
         drawDiceBg(die2Bg, cx + gap / 2, borderColor);
 
-        hitMissText.text = success ? "HIT" : "MISS";
+        hitMissText.text = success ? successLabel : failLabel;
         hitMissText.style.fill = success ? 0x44ff44 : 0xff4444;
       };
 
@@ -1110,8 +1111,8 @@ export class Renderer {
     });
   }
 
-  /** Show an "Attack [name]" button. Resolves when clicked or dismissed. */
-  showAttackButton(enemyName: string): Promise<void> {
+  /** Show an action button (e.g. "Attack Slime", "Block Tracker"). Resolves when clicked or spacebar/enter. */
+  showActionButton(label: string): Promise<void> {
     const cx = this.worldWidth / 2;
     const cy = this.worldHeight / 2 + 50;
     const btnWidth = 140;
@@ -1130,7 +1131,7 @@ export class Renderer {
     btn.addChild(bg);
 
     const text = new Text({
-      text: `Attack ${enemyName}`,
+      text: label,
       style: { fill: 0xffffff, fontSize: 12, fontFamily: "monospace", fontWeight: "bold" },
     });
     text.anchor.set(0.5);

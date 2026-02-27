@@ -35,6 +35,8 @@ export class Entity {
   lightRadius = 0;
   /** Light color (hex). */
   lightColor = 0xffffff;
+  /** Light intensity — 0 = invisible, 1 = full brightness. */
+  lightIntensity = 1;
 
   constructor(
     entityType: EntityType,
@@ -185,7 +187,7 @@ export class Entity {
 
 export class Player extends Entity {
   constructor(pos: GridPosition) {
-    super("player", pos, { hp: 10, maxHp: 10, name: "Player", accuracy: 9, damage: 4, dodgeRating: 7, blockAccuracy: 8, blockStrength: 3 }, 0xe94560);
+    super("player", pos, { hp: 10, maxHp: 10, name: "Player", accuracy: 9, damage: 4, blockAccuracy: 8, blockStrength: 3 }, 0xe94560);
     this.lightRadius = 6;
     this.lightColor = 0xffeedd;
   }
