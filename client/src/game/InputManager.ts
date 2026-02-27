@@ -10,6 +10,10 @@ export type ActionCallback = (action: InputAction) => void;
 export interface InputProvider {
   /** Register the callback that should be called when the player acts. */
   onAction(callback: ActionCallback): void;
+  /** Block input (e.g. during animation). */
+  disable(): void;
+  /** Re-enable input. */
+  enable(): void;
   /** Clean up event listeners. */
   destroy(): void;
 }
@@ -20,9 +24,11 @@ export interface InputProvider {
 export class KeyboardInputProvider implements InputProvider {
   private callback: ActionCallback | null = null;
   private handleKeyDown: (e: KeyboardEvent) => void;
+  private enabled = true;
 
   constructor() {
     this.handleKeyDown = (e: KeyboardEvent) => {
+      if (!this.enabled) return;
       const action = this.mapKey(e.key);
       if (action && this.callback) {
         e.preventDefault();
@@ -34,6 +40,14 @@ export class KeyboardInputProvider implements InputProvider {
 
   onAction(callback: ActionCallback): void {
     this.callback = callback;
+  }
+
+  disable(): void {
+    this.enabled = false;
+  }
+
+  enable(): void {
+    this.enabled = true;
   }
 
   destroy(): void {

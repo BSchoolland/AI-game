@@ -1,6 +1,7 @@
 import type { Direction } from "shared";
 import type { Entity, Enemy, Player } from "./Entity.js";
 import type { Room } from "./Room.js";
+import type { TurnContext } from "./TurnContext.js";
 
 export type TurnCallback = (turnNumber: number) => void;
 
@@ -30,17 +31,21 @@ export class TurnManager {
   }
 
   submitPlayerAction(action: Direction | "wait"): void {
+    // Snapshot starting positions for animation paths
+    for (const entity of this.allEntities) {
+      entity.clearPath();
+      entity.path.push({ pos: { ...entity.pos }, style: "slide" });
+    }
+
     // Player acts
     if (action !== "wait") {
       this.player.tryMove(action, this.room, this.allEntities);
     }
 
     // Enemies act
+    const ctx: TurnContext = { room: this.room, entities: this.allEntities };
     for (const enemy of this.enemies) {
-      const decision = enemy.decideTurn(this.room, this.allEntities);
-      if (decision !== "wait") {
-        enemy.tryMove(decision, this.room, this.allEntities);
-      }
+      enemy.decideTurn(ctx);
     }
 
     this.turnNumber++;

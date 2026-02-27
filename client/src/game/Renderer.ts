@@ -1,17 +1,31 @@
-import { Application, Container, Graphics, Sprite, Text } from "pixi.js";
+import { Application, Container, Graphics, Sprite, Text, Ticker } from "pixi.js";
 import type { Entity } from "./Entity.js";
+import type { MoveStyle, PathStep } from "./Entity.js";
 import type { Room } from "./Room.js";
 import type { TurnManager } from "./TurnManager.js";
 import { getTileTexture } from "./SpriteSheet.js";
+import type { EntityId } from "shared";
 
 import { TILE_SIZE } from "./constants.js";
 
-const SPRITE_SCALE = TILE_SIZE / 16; // 16px sprites → 32px tiles
+const SPRITE_SCALE = TILE_SIZE / 16; // 16px sprites → 48px tiles
+const ANIM_DURATION = 0.45; // seconds per entity
 
 const COLORS = {
   hudBg: 0x000000,
   hudText: 0xffffff,
 };
+
+interface EntityVisual {
+  container: Container;
+  graphics: Graphics;
+  label: Text | null;
+}
+
+/** Easing: fast start, slow end */
+function easeOut(t: number): number {
+  return 1 - (1 - t) * (1 - t);
+}
 
 export class Renderer {
   private app: Application;
@@ -21,6 +35,9 @@ export class Renderer {
   private hudLayer: Container;
   private turnText: Text;
   private hpText: Text;
+
+  /** Persistent visuals keyed by entity ID. */
+  private entityVisuals = new Map<EntityId, EntityVisual>();
 
   /** Track room dimensions so we only rebuild tiles when the room changes. */
   private lastRoomKey = "";
@@ -52,7 +69,6 @@ export class Renderer {
 
   drawRoom(room: Room): void {
     const roomKey = `${room.width}x${room.height}`;
-    // Only rebuild tile sprites when the room actually changes
     if (this.lastRoomKey === roomKey && this.tileLayer.children.length > 0) return;
     this.lastRoomKey = roomKey;
 
@@ -68,7 +84,6 @@ export class Renderer {
       }
     }
 
-    // Grid overlay — inner border shadow on each tile
     this.gridLayer.clear();
     for (let y = 0; y < room.height; y++) {
       for (let x = 0; x < room.width; x++) {
@@ -81,30 +96,215 @@ export class Renderer {
     }
   }
 
-  drawEntities(entities: Entity[]): void {
-    this.entityLayer.removeChildren();
-    for (const entity of entities) {
-      const g = new Graphics();
-      g.circle(
-        entity.pos.x * TILE_SIZE + TILE_SIZE / 2,
-        entity.pos.y * TILE_SIZE + TILE_SIZE / 2,
-        TILE_SIZE / 3,
-      ).fill(entity.color);
-      this.entityLayer.addChild(g);
+  /** Ensure a persistent visual exists for each entity, create/remove as needed. */
+  private ensureVisuals(entities: Entity[]): void {
+    const activeIds = new Set(entities.map((e) => e.id));
 
-      // Name label below the circle
+    for (const [id, visual] of this.entityVisuals) {
+      if (!activeIds.has(id)) {
+        this.entityLayer.removeChild(visual.container);
+        this.entityVisuals.delete(id);
+      }
+    }
+
+    for (const entity of entities) {
+      if (this.entityVisuals.has(entity.id)) continue;
+
+      const container = new Container();
+      const graphics = new Graphics();
+      graphics
+        .circle(TILE_SIZE / 2, TILE_SIZE / 2, TILE_SIZE / 3)
+        .fill(entity.color);
+      container.addChild(graphics);
+
+      let label: Text | null = null;
       if (entity.entityType === "enemy") {
-        const label = new Text({
+        label = new Text({
           text: entity.stats.name,
           style: { fill: 0xcccccc, fontSize: 9, fontFamily: "monospace" },
         });
         label.anchor.set(0.5, 0);
-        label.position.set(
-          entity.pos.x * TILE_SIZE + TILE_SIZE / 2,
-          entity.pos.y * TILE_SIZE + TILE_SIZE * 0.85,
-        );
-        this.entityLayer.addChild(label);
+        label.position.set(TILE_SIZE / 2, TILE_SIZE * 0.85);
+        container.addChild(label);
       }
+
+      this.entityLayer.addChild(container);
+      this.entityVisuals.set(entity.id, { container, graphics, label });
+    }
+  }
+
+  /** Snap all entity visuals to their current grid positions (no animation). */
+  syncEntityPositions(entities: Entity[]): void {
+    this.ensureVisuals(entities);
+    for (const entity of entities) {
+      const visual = this.entityVisuals.get(entity.id);
+      if (!visual) continue;
+      visual.container.position.set(
+        entity.pos.x * TILE_SIZE,
+        entity.pos.y * TILE_SIZE,
+      );
+      visual.container.pivot.y = 0;
+      visual.container.alpha = 1;
+    }
+  }
+
+  /** Animate a single entity along its path. */
+  private animateEntity(entity: Entity): Promise<void> {
+    const visual = this.entityVisuals.get(entity.id);
+    if (!visual || entity.path.length <= 1) return Promise.resolve();
+
+    const path = this.collapsePath(entity.path);
+
+    // Position at path start
+    visual.container.position.set(
+      path[0].pos.x * TILE_SIZE,
+      path[0].pos.y * TILE_SIZE,
+    );
+    visual.container.pivot.y = 0;
+    visual.container.alpha = 1;
+
+    // Calculate per-segment durations based on style
+    const segDurations = this.computeSegmentDurations(path);
+    const totalDuration = segDurations.reduce((a, b) => a + b, 0);
+
+    if (totalDuration <= 0) {
+      // All segments are instant (e.g. all blinks)
+      const last = path[path.length - 1];
+      visual.container.position.set(
+        last.pos.x * TILE_SIZE,
+        last.pos.y * TILE_SIZE,
+      );
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve) => {
+      let elapsed = 0;
+
+      const onTick = (ticker: Ticker) => {
+        elapsed += ticker.deltaMS / 1000;
+        const t = Math.min(elapsed / totalDuration, 1);
+
+        this.applyPathPosition(visual, path, segDurations, totalDuration, elapsed);
+
+        if (t >= 1) {
+          this.app.ticker.remove(onTick);
+          visual.container.pivot.y = 0;
+          visual.container.alpha = 1;
+          resolve();
+        }
+      };
+
+      this.app.ticker.add(onTick);
+    });
+  }
+
+  /** Merge consecutive same-style segments into one (e.g. two leaps → one arc). */
+  private collapsePath(path: PathStep[]): PathStep[] {
+    if (path.length <= 2) return [...path];
+    const result: PathStep[] = [path[0]];
+    for (let i = 1; i < path.length; i++) {
+      const prev = result[result.length - 1];
+      // Keep the segment if the style changes; otherwise replace the previous endpoint
+      if (i === 1 || path[i].style !== path[i - 1].style) {
+        result.push(path[i]);
+      } else {
+        result[result.length - 1] = path[i];
+      }
+    }
+    return result;
+  }
+
+  /** Compute duration for each segment based on its movement style. */
+  private computeSegmentDurations(path: PathStep[]): number[] {
+    const durations: number[] = [];
+    // Count non-instant segments to distribute ANIM_DURATION across them
+    let timedCount = 0;
+    for (let i = 1; i < path.length; i++) {
+      if (path[i].style !== "blink") timedCount++;
+    }
+    const perSeg = timedCount > 0 ? ANIM_DURATION / timedCount : 0;
+
+    for (let i = 1; i < path.length; i++) {
+      durations.push(path[i].style === "blink" ? 0 : perSeg);
+    }
+    return durations;
+  }
+
+  /** Position a visual along its path based on elapsed time. */
+  private applyPathPosition(
+    visual: EntityVisual,
+    path: PathStep[],
+    segDurations: number[],
+    totalDuration: number,
+    elapsed: number,
+  ): void {
+    // Find which segment we're in
+    let cumulative = 0;
+    let segIndex = 0;
+    for (let i = 0; i < segDurations.length; i++) {
+      if (cumulative + segDurations[i] >= elapsed || i === segDurations.length - 1) {
+        segIndex = i;
+        break;
+      }
+      cumulative += segDurations[i];
+    }
+
+    const from = path[segIndex];
+    const to = path[segIndex + 1];
+    const segDur = segDurations[segIndex];
+
+    if (segDur <= 0) {
+      // Instant segment (blink)
+      visual.container.position.set(
+        to.pos.x * TILE_SIZE,
+        to.pos.y * TILE_SIZE,
+      );
+      visual.container.pivot.y = 0;
+      visual.container.alpha = 1;
+      return;
+    }
+
+    const segElapsed = elapsed - cumulative;
+    const rawT = Math.min(segElapsed / segDur, 1);
+    const style = to.style;
+
+    // Apply style-specific interpolation
+    const moveT = style === "dash" ? easeOut(rawT) : rawT;
+    const px = (from.pos.x + (to.pos.x - from.pos.x) * moveT) * TILE_SIZE;
+    const py = (from.pos.y + (to.pos.y - from.pos.y) * moveT) * TILE_SIZE;
+    visual.container.position.set(px, py);
+
+    if (style === "leap") {
+      // Sinusoidal arc: peak at midpoint, height = 1 tile
+      const arc = Math.sin(rawT * Math.PI) * TILE_SIZE;
+      visual.container.pivot.y = arc;
+    } else {
+      visual.container.pivot.y = 0;
+    }
+
+    visual.container.alpha = 1;
+  }
+
+  /** Animate all entities along their recorded paths, one at a time. */
+  async animateTurn(entities: Entity[]): Promise<void> {
+    this.ensureVisuals(entities);
+
+    // Snap non-moving entities to current positions
+    for (const entity of entities) {
+      if (entity.path.length <= 1) {
+        const visual = this.entityVisuals.get(entity.id);
+        if (visual) {
+          visual.container.position.set(
+            entity.pos.x * TILE_SIZE,
+            entity.pos.y * TILE_SIZE,
+          );
+        }
+      }
+    }
+
+    // Animate each entity sequentially
+    for (const entity of entities) {
+      await this.animateEntity(entity);
     }
   }
 
@@ -117,7 +317,7 @@ export class Renderer {
   /** Full redraw — call after each turn. */
   refresh(room: Room, turnManager: TurnManager): void {
     this.drawRoom(room);
-    this.drawEntities(turnManager.allEntities);
+    this.syncEntityPositions(turnManager.allEntities);
     this.updateHud(turnManager);
   }
 }

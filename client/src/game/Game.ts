@@ -35,10 +35,22 @@ export class Game {
 
     const game = new Game(renderer, turnManager, input);
 
-    // Wire input → turn → render
-    input.onAction((action) => {
+    // Wire input → turn → animate → render
+    input.onAction(async (action) => {
+      input.disable();
+
       turnManager.submitPlayerAction(action);
-      renderer.refresh(room, turnManager);
+      renderer.drawRoom(room);
+      renderer.updateHud(turnManager);
+      await renderer.animateTurn(turnManager.allEntities);
+
+      // Clear paths and snap to final positions
+      for (const entity of turnManager.allEntities) {
+        entity.clearPath();
+      }
+      renderer.syncEntityPositions(turnManager.allEntities);
+
+      input.enable();
     });
 
     // Initial draw
