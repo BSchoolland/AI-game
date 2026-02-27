@@ -1,0 +1,282 @@
+import { TileType, type GridPosition, type RoomData } from "shared";
+
+export interface MapGenConfig {
+  width: number;
+  height: number;
+  wallDensity: number;          // 0-1, fraction of interior cells targeted as wall
+  wallLength: [number, number]; // [min, max] tiles per wall segment
+  wallBends: [number, number];  // [min, max] bends per segment
+  enemyCount: number;
+  minEnemyDistance: number;     // minimum manhattan distance from player for enemy spawns
+  seed: number;
+}
+
+// --- Seeded PRNG (mulberry32) ---
+
+function createRng(seed: number): () => number {
+  let s = seed | 0;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// --- Helpers ---
+
+function randInt(rng: () => number, min: number, max: number): number {
+  return min + Math.floor(rng() * (max - min + 1));
+}
+
+const CARDINAL_DELTAS: GridPosition[] = [
+  { x: 0, y: -1 }, // up
+  { x: 0, y: 1 },  // down
+  { x: -1, y: 0 }, // left
+  { x: 1, y: 0 },  // right
+];
+
+function shuffle<T>(arr: T[], rng: () => number): T[] {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+// --- Generator ---
+
+export function generateRoom(config: MapGenConfig): RoomData {
+  const { width, height, wallDensity, wallLength, wallBends, enemyCount, minEnemyDistance, seed } = config;
+  const rng = createRng(seed);
+
+  // 1. Initialize grid: floor interior, wall border
+  const tiles: TileType[][] = [];
+  for (let y = 0; y < height; y++) {
+    const row: TileType[] = [];
+    for (let x = 0; x < width; x++) {
+      const isBorder = x === 0 || x === width - 1 || y === 0 || y === height - 1;
+      row.push(isBorder ? TileType.Wall : TileType.Floor);
+    }
+    tiles.push(row);
+  }
+
+  // 2. Place wall segments
+  const interiorCells = (width - 2) * (height - 2);
+  const targetWalls = Math.floor(wallDensity * interiorCells);
+  let wallsPlaced = 0;
+  let attempts = 0;
+  const maxAttempts = targetWalls * 10; // safety valve
+
+  while (wallsPlaced < targetWalls && attempts < maxAttempts) {
+    attempts++;
+
+    // Random interior starting point
+    const sx = randInt(rng, 1, width - 2);
+    const sy = randInt(rng, 1, height - 2);
+    if (tiles[sy][sx] !== TileType.Floor) continue;
+
+    // Random direction
+    let dir = CARDINAL_DELTAS[Math.floor(rng() * 4)];
+    const segLen = randInt(rng, wallLength[0], wallLength[1]);
+    const numBends = randInt(rng, wallBends[0], wallBends[1]);
+
+    let cx = sx;
+    let cy = sy;
+    let remaining = segLen;
+    let bendsLeft = numBends;
+
+    // Walk and place walls
+    while (remaining > 0) {
+      // Stay within interior
+      if (cx < 1 || cx >= width - 1 || cy < 1 || cy >= height - 1) break;
+
+      if (tiles[cy][cx] === TileType.Floor) {
+        tiles[cy][cx] = TileType.Wall;
+        wallsPlaced++;
+      }
+
+      remaining--;
+      cx += dir.x;
+      cy += dir.y;
+
+      // Bend at end of sub-segment
+      if (remaining === 0 && bendsLeft > 0) {
+        bendsLeft--;
+        // Turn 90°: if dir is vertical, go horizontal and vice versa
+        if (dir.x === 0) {
+          dir = rng() < 0.5 ? { x: -1, y: 0 } : { x: 1, y: 0 };
+        } else {
+          dir = rng() < 0.5 ? { x: 0, y: -1 } : { x: 0, y: 1 };
+        }
+        remaining = randInt(rng, wallLength[0], wallLength[1]);
+      }
+    }
+  }
+
+  // 3. Find all connected floor regions, sorted largest first
+  const allRegions: GridPosition[][] = [];
+  const regionVisited = new Set<string>();
+
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const key = `${x},${y}`;
+      if (tiles[y][x] === TileType.Floor && !regionVisited.has(key)) {
+        const region: GridPosition[] = [];
+        const q: GridPosition[] = [{ x, y }];
+        regionVisited.add(key);
+        while (q.length > 0) {
+          const pos = q.shift()!;
+          region.push(pos);
+          for (const d of CARDINAL_DELTAS) {
+            const nx = pos.x + d.x;
+            const ny = pos.y + d.y;
+            const nk = `${nx},${ny}`;
+            if (regionVisited.has(nk)) continue;
+            if (nx < 1 || nx >= width - 1 || ny < 1 || ny >= height - 1) continue;
+            if (tiles[ny][nx] !== TileType.Floor) continue;
+            regionVisited.add(nk);
+            q.push({ x: nx, y: ny });
+          }
+        }
+        allRegions.push(region);
+      }
+    }
+  }
+
+  allRegions.sort((a, b) => b.length - a.length);
+  let largestRegion = allRegions[0] ?? [];
+
+  const reachable = new Set(largestRegion.map((p) => `${p.x},${p.y}`));
+  const playerSpawn = { x: -1, y: -1 }; // resolved after repair
+
+  // 4. Repair — for each disconnected region, probabilistically breach or fill.
+  //    Sigmoid centered on threshold ratio: larger regions more likely to breach,
+  //    smaller ones more likely to fill, but never 0% or 100%.
+  const totalFloor = allRegions.reduce((sum, r) => sum + r.length, 0);
+  const breachThreshold = 0.05; // 50/50 at 5% of total floor
+  const steepness = 80;         // how quickly probability transitions
+
+  for (let i = 1; i < allRegions.length; i++) {
+    const region = allRegions[i];
+    const ratio = region.length / totalFloor;
+    // Sigmoid: 1 / (1 + e^(-steepness * (ratio - threshold)))
+    const breachProb = 1 / (1 + Math.exp(-steepness * (ratio - breachThreshold)));
+
+    if (rng() < breachProb) {
+      // Breach: BFS from this region through walls to find shortest corridor to largest region
+      const regionSet = new Set(region.map((p) => `${p.x},${p.y}`));
+      const parent = new Map<string, string>();
+      const bfsQueue: GridPosition[] = [...region];
+      const bfsVisited = new Set(region.map((p) => `${p.x},${p.y}`));
+      let target: GridPosition | null = null;
+
+      outer: while (bfsQueue.length > 0) {
+        const pos = bfsQueue.shift()!;
+        for (const d of CARDINAL_DELTAS) {
+          const nx = pos.x + d.x;
+          const ny = pos.y + d.y;
+          const nk = `${nx},${ny}`;
+          if (bfsVisited.has(nk)) continue;
+          if (nx < 1 || nx >= width - 1 || ny < 1 || ny >= height - 1) continue;
+          bfsVisited.add(nk);
+          parent.set(nk, `${pos.x},${pos.y}`);
+          if (reachable.has(nk)) {
+            target = { x: nx, y: ny };
+            break outer;
+          }
+          bfsQueue.push({ x: nx, y: ny });
+        }
+      }
+
+      if (target) {
+        // Trace back and carve corridor
+        let key = `${target.x},${target.y}`;
+        while (key && !regionSet.has(key)) {
+          const [kx, ky] = key.split(",").map(Number);
+          if (tiles[ky][kx] === TileType.Wall) {
+            tiles[ky][kx] = TileType.Floor;
+          }
+          reachable.add(key);
+          key = parent.get(key)!;
+        }
+        // Add the entire region to reachable
+        for (const p of region) {
+          reachable.add(`${p.x},${p.y}`);
+        }
+      } else {
+        // No path found (shouldn't happen), fill instead
+        for (const p of region) {
+          tiles[p.y][p.x] = TileType.Wall;
+        }
+      }
+    } else {
+      // Fill: convert to wall
+      for (const p of region) {
+        tiles[p.y][p.x] = TileType.Wall;
+      }
+    }
+  }
+
+  // 5. Collect all reachable floor tiles (includes breached regions)
+  const allReachable: GridPosition[] = [];
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      if (tiles[y][x] === TileType.Floor && reachable.has(`${x},${y}`)) {
+        allReachable.push({ x, y });
+      }
+    }
+  }
+
+  // 6. Spawn player — BFS from left-center until first reachable floor
+  const startX = 1;
+  const startY = Math.floor(height / 2);
+  const spawnBfs: GridPosition[] = [{ x: startX, y: startY }];
+  const spawnVisited = new Set<string>([`${startX},${startY}`]);
+  let foundSpawn = false;
+
+  while (spawnBfs.length > 0) {
+    const pos = spawnBfs.shift()!;
+    if (tiles[pos.y]?.[pos.x] === TileType.Floor && reachable.has(`${pos.x},${pos.y}`)) {
+      playerSpawn.x = pos.x;
+      playerSpawn.y = pos.y;
+      foundSpawn = true;
+      break;
+    }
+    for (const d of CARDINAL_DELTAS) {
+      const nx = pos.x + d.x;
+      const ny = pos.y + d.y;
+      const nk = `${nx},${ny}`;
+      if (spawnVisited.has(nk)) continue;
+      if (nx < 1 || nx >= width - 1 || ny < 1 || ny >= height - 1) continue;
+      spawnVisited.add(nk);
+      spawnBfs.push({ x: nx, y: ny });
+    }
+  }
+
+  // Fallback (shouldn't happen)
+  if (!foundSpawn) {
+    const fallback = allReachable[0];
+    playerSpawn.x = fallback.x;
+    playerSpawn.y = fallback.y;
+  }
+
+  // 7. Place enemy spawns — reachable tiles with min distance from player
+  const manhattan = (a: GridPosition, b: GridPosition) =>
+    Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
+  const candidates = allReachable.filter(
+    (p) => !(p.x === playerSpawn.x && p.y === playerSpawn.y) &&
+           manhattan(p, playerSpawn) >= minEnemyDistance,
+  );
+
+  shuffle(candidates, rng);
+  const enemySpawns = candidates.slice(0, enemyCount);
+
+  return {
+    width,
+    height,
+    tiles,
+    spawns: [playerSpawn, ...enemySpawns],
+  };
+}

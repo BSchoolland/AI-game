@@ -32,7 +32,17 @@ export class Game {
   }
 
   static create(app: Application, inputProvider?: InputProvider): Game {
-    const room = createTestRoom();
+    const roomData = generateRoom({
+      width: 30,
+      height: 20,
+      wallDensity: 0.25,
+      wallLength: [2, 8],
+      wallBends: [0, 2],
+      enemyCount: 3,
+      minEnemyDistance: 20,
+      seed: Date.now(),
+    });
+    const room = new Room(roomData);
     const spawns = room.data.spawns;
 
     const player = new Player(spawns[0]);
@@ -76,6 +86,7 @@ export class Game {
       newCursor,
       this.turnManager.room,
       this.turnManager.allEntities,
+      1,
     );
 
     // Block if no path or path exceeds movement budget (path includes start pos)

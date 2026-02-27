@@ -18,23 +18,36 @@ const DIRS = [Direction.Up, Direction.Down, Direction.Left, Direction.Right];
  * toward `to`, or null if no path exists. Walls and occupied tiles are
  * treated as impassable (except `to` itself, so we can path toward an
  * occupied target like the player).
+ *
+ * If `moverSpeed` is provided, entities farther than that manhattan distance
+ * from `from` are ignored for blocking — they're too far away to matter
+ * this turn.
  */
 export function findPath(
   from: GridPosition,
   to: GridPosition,
   room: Room,
   entities: Entity[],
+  moverSpeed?: number,
 ): Direction | null {
   if (from.x === to.x && from.y === to.y) return null;
 
-  // Build a set of occupied positions (excluding `from` and `to`)
-  const occupied = new Set<string>();
+  // Build sets of occupied positions (excluding `from` and `to`)
+  // "blocked" = hard impassable (nearby entities), "soft" = prefer to avoid (far entities)
+  const blocked = new Set<string>();
+  const soft = new Set<string>();
   for (const e of entities) {
     if ((e.pos.x === from.x && e.pos.y === from.y) ||
         (e.pos.x === to.x && e.pos.y === to.y)) continue;
-    occupied.add(`${e.pos.x},${e.pos.y}`);
+    const dist = Math.abs(e.pos.x - from.x) + Math.abs(e.pos.y - from.y);
+    if (moverSpeed !== undefined && dist > moverSpeed) {
+      soft.add(`${e.pos.x},${e.pos.y}`);
+    } else {
+      blocked.add(`${e.pos.x},${e.pos.y}`);
+    }
   }
 
+  const SOFT_COST = 3; // small penalty to prefer paths without entities
   const manhattan = (a: GridPosition, b: GridPosition) =>
     Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
@@ -74,11 +87,11 @@ export function findPath(
       if (closed.has(nKey)) continue;
       if (!room.isWalkable({ x: nx, y: ny })) continue;
 
-      // Allow moving onto the target even if occupied
+      // Allow moving onto the target even if blocked
       const isTarget = nx === to.x && ny === to.y;
-      if (!isTarget && occupied.has(nKey)) continue;
+      if (!isTarget && blocked.has(nKey)) continue;
 
-      const g = current.g + 1;
+      const g = current.g + 1 + (soft.has(nKey) ? SOFT_COST : 0);
       const f = g + manhattan({ x: nx, y: ny }, to);
       const neighbor: Node = { x: nx, y: ny, g, f, parent: current, dir };
 
@@ -99,16 +112,24 @@ export function findFullPath(
   to: GridPosition,
   room: Room,
   entities: Entity[],
+  moverSpeed?: number,
 ): GridPosition[] | null {
   if (from.x === to.x && from.y === to.y) return [{ ...from }];
 
-  const occupied = new Set<string>();
+  const blocked = new Set<string>();
+  const soft = new Set<string>();
   for (const e of entities) {
     if ((e.pos.x === from.x && e.pos.y === from.y) ||
         (e.pos.x === to.x && e.pos.y === to.y)) continue;
-    occupied.add(`${e.pos.x},${e.pos.y}`);
+    const dist = Math.abs(e.pos.x - from.x) + Math.abs(e.pos.y - from.y);
+    if (moverSpeed !== undefined && dist > moverSpeed) {
+      soft.add(`${e.pos.x},${e.pos.y}`);
+    } else {
+      blocked.add(`${e.pos.x},${e.pos.y}`);
+    }
   }
 
+  const SOFT_COST = 3;
   const manhattan = (a: GridPosition, b: GridPosition) =>
     Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
@@ -151,9 +172,9 @@ export function findFullPath(
       if (!room.isWalkable({ x: nx, y: ny })) continue;
 
       const isTarget = nx === to.x && ny === to.y;
-      if (!isTarget && occupied.has(nKey)) continue;
+      if (!isTarget && blocked.has(nKey)) continue;
 
-      const g = current.g + 1;
+      const g = current.g + 1 + (soft.has(nKey) ? SOFT_COST : 0);
       const f = g + manhattan({ x: nx, y: ny }, to);
       const neighbor: Node = { x: nx, y: ny, g, f, parent: current, dir };
 

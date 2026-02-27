@@ -29,6 +29,7 @@ function easeOut(t: number): number {
 
 export class Renderer {
   private app: Application;
+  private worldContainer: Container;
   private tileLayer: Container;
   private gridLayer: Graphics;
   private entityLayer: Container;
@@ -36,6 +37,10 @@ export class Renderer {
   private hudLayer: Container;
   private turnText: Text;
   private hpText: Text;
+
+  /** World dimensions in pixels (set when room is drawn). */
+  private worldWidth = 0;
+  private worldHeight = 0;
 
   /** Persistent visuals keyed by entity ID. */
   private entityVisuals = new Map<EntityId, EntityVisual>();
@@ -46,20 +51,23 @@ export class Renderer {
   constructor(app: Application) {
     this.app = app;
 
+    this.worldContainer = new Container();
+    this.app.stage.addChild(this.worldContainer);
+
     this.tileLayer = new Container();
-    this.app.stage.addChild(this.tileLayer);
+    this.worldContainer.addChild(this.tileLayer);
 
     this.gridLayer = new Graphics();
-    this.app.stage.addChild(this.gridLayer);
+    this.worldContainer.addChild(this.gridLayer);
 
     this.entityLayer = new Container();
-    this.app.stage.addChild(this.entityLayer);
+    this.worldContainer.addChild(this.entityLayer);
 
     this.cursorLayer = new Graphics();
-    this.app.stage.addChild(this.cursorLayer);
+    this.worldContainer.addChild(this.cursorLayer);
 
     this.hudLayer = new Container();
-    this.app.stage.addChild(this.hudLayer);
+    this.worldContainer.addChild(this.hudLayer);
 
     const hudStyle = { fill: COLORS.hudText, fontSize: 13, fontFamily: "monospace" };
     this.turnText = new Text({ text: "Turn: 0", style: hudStyle });
@@ -69,12 +77,32 @@ export class Renderer {
     this.hpText = new Text({ text: "", style: hudStyle });
     this.hpText.position.set(8, 20);
     this.hudLayer.addChild(this.hpText);
+
+    this.app.renderer.on("resize", () => this.rescale());
+  }
+
+  /** Scale and center the world container to fit the viewport. */
+  private rescale(): void {
+    if (this.worldWidth === 0 || this.worldHeight === 0) return;
+
+    const vw = this.app.renderer.width;
+    const vh = this.app.renderer.height;
+    const scale = Math.min(vw / this.worldWidth, vh / this.worldHeight);
+
+    this.worldContainer.scale.set(scale);
+    this.worldContainer.position.set(
+      (vw - this.worldWidth * scale) / 2,
+      (vh - this.worldHeight * scale) / 2,
+    );
   }
 
   drawRoom(room: Room): void {
     const roomKey = `${room.width}x${room.height}`;
     if (this.lastRoomKey === roomKey && this.tileLayer.children.length > 0) return;
     this.lastRoomKey = roomKey;
+
+    this.worldWidth = room.width * TILE_SIZE;
+    this.worldHeight = room.height * TILE_SIZE;
 
     this.tileLayer.removeChildren();
     for (let y = 0; y < room.height; y++) {
@@ -98,6 +126,8 @@ export class Renderer {
           .stroke({ width: 2, color: 0x000000, alpha: 0.2 });
       }
     }
+
+    this.rescale();
   }
 
   /** Ensure a persistent visual exists for each entity, create/remove as needed. */

@@ -99,7 +99,7 @@ export class Entity {
 
   /** Move toward a target position using A* pathfinding. Returns direction taken, or "wait". */
   moveToward(target: GridPosition, ctx: TurnContext, style: MoveStyle = "slide"): Direction | "wait" {
-    const dir = findPath(this.pos, target, ctx.room, ctx.entities);
+    const dir = findPath(this.pos, target, ctx.room, ctx.entities, 1);
     if (dir && this.move(dir, ctx, style)) {
       return dir;
     }
