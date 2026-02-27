@@ -1,32 +1,38 @@
-import { Application, Container, Graphics, Text } from "pixi.js";
-import { TileType } from "shared";
+import { Application, Container, Graphics, Sprite, Text } from "pixi.js";
 import type { Entity } from "./Entity.js";
 import type { Room } from "./Room.js";
 import type { TurnManager } from "./TurnManager.js";
+import { getTileTexture } from "./SpriteSheet.js";
 
 import { TILE_SIZE } from "./constants.js";
 
+const SPRITE_SCALE = TILE_SIZE / 16; // 16px sprites → 32px tiles
+
 const COLORS = {
-  floorA: 0x16213e,
-  floorB: 0x0f3460,
-  wall: 0x0a0a1a,
   hudBg: 0x000000,
   hudText: 0xffffff,
 };
 
 export class Renderer {
   private app: Application;
-  private tileLayer: Graphics;
+  private tileLayer: Container;
+  private gridLayer: Graphics;
   private entityLayer: Container;
   private hudLayer: Container;
   private turnText: Text;
   private hpText: Text;
 
+  /** Track room dimensions so we only rebuild tiles when the room changes. */
+  private lastRoomKey = "";
+
   constructor(app: Application) {
     this.app = app;
 
-    this.tileLayer = new Graphics();
+    this.tileLayer = new Container();
     this.app.stage.addChild(this.tileLayer);
+
+    this.gridLayer = new Graphics();
+    this.app.stage.addChild(this.gridLayer);
 
     this.entityLayer = new Container();
     this.app.stage.addChild(this.entityLayer);
@@ -45,17 +51,32 @@ export class Renderer {
   }
 
   drawRoom(room: Room): void {
-    this.tileLayer.clear();
+    const roomKey = `${room.width}x${room.height}`;
+    // Only rebuild tile sprites when the room actually changes
+    if (this.lastRoomKey === roomKey && this.tileLayer.children.length > 0) return;
+    this.lastRoomKey = roomKey;
+
+    this.tileLayer.removeChildren();
     for (let y = 0; y < room.height; y++) {
       for (let x = 0; x < room.width; x++) {
         const tile = room.getTile({ x, y });
-        let color: number;
-        if (tile === TileType.Wall) {
-          color = COLORS.wall;
-        } else {
-          color = (x + y) % 2 === 0 ? COLORS.floorA : COLORS.floorB;
-        }
-        this.tileLayer.rect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE).fill(color);
+        const texture = getTileTexture(tile, x, y);
+        const sprite = new Sprite(texture);
+        sprite.position.set(x * TILE_SIZE, y * TILE_SIZE);
+        sprite.scale.set(SPRITE_SCALE);
+        this.tileLayer.addChild(sprite);
+      }
+    }
+
+    // Grid overlay — inner border shadow on each tile
+    this.gridLayer.clear();
+    for (let y = 0; y < room.height; y++) {
+      for (let x = 0; x < room.width; x++) {
+        const px = x * TILE_SIZE;
+        const py = y * TILE_SIZE;
+        this.gridLayer
+          .rect(px, py, TILE_SIZE, TILE_SIZE)
+          .stroke({ width: 2, color: 0x000000, alpha: 0.2 });
       }
     }
   }
