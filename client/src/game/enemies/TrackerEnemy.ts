@@ -8,7 +8,7 @@ import type { TurnContext } from "../TurnContext.js";
  */
 export class TrackerEnemy extends Enemy {
   constructor(pos: GridPosition) {
-    super(pos, { hp: 5, maxHp: 5, name: "Tracker" }, 0xe74c3c, 3);
+    super(pos, { hp: 5, maxHp: 5, name: "Tracker", ac: 12, attackBonus: 3, damageDice: "1d6+1" }, 0xe74c3c, 3);
   }
 
   decideTurn(ctx: TurnContext): void {
@@ -16,6 +16,10 @@ export class TrackerEnemy extends Enemy {
     if (!player) return;
 
     for (let i = 0; i < this.speed; i++) {
+      if (this.isAdjacentTo(player.pos)) {
+        ctx.combat.attack(this, player);
+        return;
+      }
       this.moveToward(player.pos, ctx, "slide");
     }
   }

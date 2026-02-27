@@ -185,7 +185,7 @@ export class Entity {
 
 export class Player extends Entity {
   constructor(pos: GridPosition) {
-    super("player", pos, { hp: 10, maxHp: 10, name: "Player" }, 0xe94560);
+    super("player", pos, { hp: 10, maxHp: 10, name: "Player", ac: 14, attackBonus: 5, damageDice: "1d8+3" }, 0xe94560);
     this.lightRadius = 6;
     this.lightColor = 0xffeedd;
   }

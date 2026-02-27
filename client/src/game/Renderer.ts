@@ -3,6 +3,7 @@ import type { Entity } from "./Entity.js";
 import type { MoveStyle, PathStep } from "./Entity.js";
 import type { Room } from "./Room.js";
 import type { TurnManager } from "./TurnManager.js";
+import type { AttackResult } from "./CombatSystem.js";
 import { getTileTexture } from "./SpriteSheet.js";
 import type { EntityId, GridPosition, LanternData } from "shared";
 
@@ -90,6 +91,16 @@ export class Renderer {
   /** Static light sources from the room. */
   private lanterns: LanternData[] = [];
 
+  /** Health bar texts keyed by entity ID. */
+  private healthTexts = new Map<EntityId, Text>();
+
+  /** Combat log container and lines. */
+  private combatLogContainer: Container;
+  private combatLogTexts: Text[] = [];
+
+  /** Overlay layer for popups and game over. */
+  private overlayLayer: Container;
+
   constructor(app: Application) {
     this.app = app;
 
@@ -128,6 +139,12 @@ export class Renderer {
     this.hpText = new Text({ text: "", style: hudStyle });
     this.hpText.position.set(8, 20);
     this.hudLayer.addChild(this.hpText);
+
+    this.combatLogContainer = new Container();
+    this.worldContainer.addChild(this.combatLogContainer);
+
+    this.overlayLayer = new Container();
+    this.worldContainer.addChild(this.overlayLayer);
 
     this.app.renderer.on("resize", () => this.rescale());
   }
@@ -409,10 +426,87 @@ export class Renderer {
     visual.container.alpha = 1;
   }
 
+  /** Animate a lunge attack: attacker lunges toward target, defender flashes, popup appears. */
+  private animateAttackLunge(attacker: Entity, result: AttackResult): Promise<void> {
+    const visual = this.entityVisuals.get(attacker.id);
+    if (!visual) return Promise.resolve();
+
+    const startX = visual.container.position.x;
+    const startY = visual.container.position.y;
+    const targetX = result.targetPos.x * TILE_SIZE;
+    const targetY = result.targetPos.y * TILE_SIZE;
+
+    const lungeX = startX + (targetX - startX) * 0.45;
+    const lungeY = startY + (targetY - startY) * 0.45;
+
+    const LUNGE_OUT = 0.08;
+    const LUNGE_BACK = 0.14;
+
+    return new Promise<void>((resolve) => {
+      let elapsed = 0;
+      let popupShown = false;
+
+      const onTick = (ticker: Ticker) => {
+        elapsed += ticker.deltaMS / 1000;
+
+        if (elapsed < LUNGE_OUT) {
+          // Lunge toward target
+          const t = elapsed / LUNGE_OUT;
+          const e = 1 - (1 - t) * (1 - t); // easeOut
+          visual.container.position.set(
+            startX + (lungeX - startX) * e,
+            startY + (lungeY - startY) * e,
+          );
+        } else if (elapsed < LUNGE_OUT + LUNGE_BACK) {
+          // Impact: flash defender + show popup (once)
+          if (!popupShown) {
+            popupShown = true;
+            this.showDamagePopup(result);
+            if (result.hit) {
+              this.flashEntity(result.targetId, 0.2);
+            }
+          }
+          // Return to start
+          const t = (elapsed - LUNGE_OUT) / LUNGE_BACK;
+          visual.container.position.set(
+            lungeX + (startX - lungeX) * t,
+            lungeY + (startY - lungeY) * t,
+          );
+        } else {
+          visual.container.position.set(startX, startY);
+          this.app.ticker.remove(onTick);
+          resolve();
+        }
+      };
+
+      this.app.ticker.add(onTick);
+    });
+  }
+
+  /** Briefly flash an entity's graphics red. */
+  private flashEntity(entityId: EntityId, duration: number): void {
+    const visual = this.entityVisuals.get(entityId);
+    if (!visual) return;
+
+    visual.graphics.tint = 0xff0000;
+    let elapsed = 0;
+    const onTick = (ticker: Ticker) => {
+      elapsed += ticker.deltaMS / 1000;
+      if (elapsed >= duration) {
+        visual.graphics.tint = 0xffffff;
+        this.app.ticker.remove(onTick);
+      }
+    };
+    this.app.ticker.add(onTick);
+  }
+
   /** Animate all entities along their recorded paths, one at a time.
+   *  If turnEvents is provided, attack lunge animations play after each
+   *  entity's movement for any attacks they made.
    *  Optional `onEntityDone` fires after each entity finishes animating. */
   async animateTurn(
     entities: Entity[],
+    turnEvents?: AttackResult[],
     onEntityDone?: (entity: Entity) => void,
   ): Promise<void> {
     this.ensureVisuals(entities);
@@ -434,6 +528,14 @@ export class Renderer {
     for (const entity of entities) {
       await this.animateEntity(entity, entities);
       onEntityDone?.(entity);
+
+      // Play attack lunge animations for this entity
+      if (turnEvents) {
+        const attacks = turnEvents.filter((e) => e.attackerId === entity.id);
+        for (const attack of attacks) {
+          await this.animateAttackLunge(entity, attack);
+        }
+      }
     }
   }
 
@@ -594,11 +696,176 @@ export class Renderer {
     });
   }
 
+  /** Draw a red attack cursor at the given position. Crosshair only when targeting. */
+  drawAttackCursor(pos: GridPosition, showCrosshair = true): void {
+    const px = pos.x * TILE_SIZE;
+    const py = pos.y * TILE_SIZE;
+    // Red fill
+    this.cursorLayer
+      .rect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4)
+      .fill({ color: 0xff4444, alpha: 0.3 });
+    // Red outline
+    this.cursorLayer
+      .rect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4)
+      .stroke({ width: 2, color: 0xff4444, alpha: 0.9 });
+    if (showCrosshair) {
+      // Crosshair lines
+      const cx = px + TILE_SIZE / 2;
+      const cy = py + TILE_SIZE / 2;
+      const len = TILE_SIZE * 0.3;
+      this.cursorLayer.moveTo(cx - len, cy).lineTo(cx + len, cy);
+      this.cursorLayer.moveTo(cx, cy - len).lineTo(cx, cy + len);
+      this.cursorLayer.stroke({ width: 1.5, color: 0xff4444, alpha: 0.8 });
+    }
+  }
+
+  /** Show a floating damage/miss popup at a grid position. */
+  showDamagePopup(result: AttackResult): void {
+    let text: string;
+    let color: number;
+
+    if (!result.hit) {
+      text = "MISS";
+      color = 0xffff44;
+    } else if (result.critical) {
+      text = `CRIT! -${result.damageTotal}`;
+      color = 0xff2222;
+    } else {
+      text = `-${result.damageTotal}`;
+      color = 0xff6644;
+    }
+
+    const popup = new Text({
+      text,
+      style: { fill: color, fontSize: 14, fontFamily: "monospace", fontWeight: "bold" },
+    });
+    popup.anchor.set(0.5);
+    popup.position.set(
+      result.targetPos.x * TILE_SIZE + TILE_SIZE / 2,
+      result.targetPos.y * TILE_SIZE,
+    );
+    this.overlayLayer.addChild(popup);
+
+    const startY = popup.position.y;
+    let elapsed = 0;
+    const duration = 1.0;
+
+    const onTick = (ticker: Ticker) => {
+      elapsed += ticker.deltaMS / 1000;
+      const t = Math.min(elapsed / duration, 1);
+      popup.position.y = startY - t * 30;
+      popup.alpha = 1 - t;
+      if (t >= 1) {
+        this.app.ticker.remove(onTick);
+        this.overlayLayer.removeChild(popup);
+      }
+    };
+    this.app.ticker.add(onTick);
+  }
+
+  /** Update health display texts below each entity. */
+  updateHealthDisplays(entities: Entity[]): void {
+    // Remove stale health texts
+    const activeIds = new Set(entities.map((e) => e.id));
+    for (const [id, text] of this.healthTexts) {
+      if (!activeIds.has(id)) {
+        text.parent?.removeChild(text);
+        this.healthTexts.delete(id);
+      }
+    }
+
+    for (const entity of entities) {
+      const visual = this.entityVisuals.get(entity.id);
+      if (!visual) continue;
+
+      let hpText = this.healthTexts.get(entity.id);
+      if (!hpText) {
+        hpText = new Text({
+          text: "",
+          style: { fill: 0x44ff44, fontSize: 8, fontFamily: "monospace" },
+        });
+        hpText.anchor.set(0.5, 0);
+        hpText.position.set(TILE_SIZE / 2, TILE_SIZE * 0.72);
+        visual.container.addChild(hpText);
+        this.healthTexts.set(entity.id, hpText);
+      }
+
+      const { hp, maxHp } = entity.stats;
+      hpText.text = `${hp}/${maxHp}`;
+      const ratio = hp / maxHp;
+      if (ratio > 0.66) {
+        hpText.style.fill = 0x44ff44;
+      } else if (ratio > 0.33) {
+        hpText.style.fill = 0xffff44;
+      } else {
+        hpText.style.fill = 0xff4444;
+      }
+    }
+  }
+
+  /** Update the combat log panel with recent events. */
+  updateCombatLog(events: AttackResult[]): void {
+    // Remove old texts
+    for (const t of this.combatLogTexts) {
+      this.combatLogContainer.removeChild(t);
+    }
+    this.combatLogTexts = [];
+
+    const lineHeight = 14;
+    const maxLines = 6;
+    const display = events.slice(-maxLines);
+
+    for (let i = 0; i < display.length; i++) {
+      const e = display[i];
+      let line: string;
+      if (!e.hit) {
+        line = `${e.attackerName} -> ${e.defenderName}: ${e.attackTotal} vs AC${e.defenderAC} MISS`;
+      } else {
+        const crit = e.critical ? " CRIT!" : "";
+        line = `${e.attackerName} -> ${e.defenderName}: ${e.attackTotal} vs AC${e.defenderAC} HIT${crit} ${e.damageTotal}dmg`;
+      }
+
+      const text = new Text({
+        text: line,
+        style: {
+          fill: e.hit ? 0xff8866 : 0x888888,
+          fontSize: 10,
+          fontFamily: "monospace",
+        },
+      });
+      text.position.set(this.worldWidth - 320, 4 + i * lineHeight);
+      this.combatLogContainer.addChild(text);
+      this.combatLogTexts.push(text);
+    }
+  }
+
+  /** Show game over overlay. */
+  showGameOver(): void {
+    const bg = new Graphics();
+    bg.rect(0, 0, this.worldWidth, this.worldHeight).fill({ color: 0x000000, alpha: 0.6 });
+    this.overlayLayer.addChild(bg);
+
+    const text = new Text({
+      text: "GAME OVER",
+      style: {
+        fill: 0xff4444,
+        fontSize: 32,
+        fontFamily: "monospace",
+        fontWeight: "bold",
+      },
+    });
+    text.anchor.set(0.5);
+    text.position.set(this.worldWidth / 2, this.worldHeight / 2);
+    this.overlayLayer.addChild(text);
+  }
+
   /** Full redraw — call after each turn. */
   refresh(room: Room, turnManager: TurnManager): void {
     this.drawRoom(room);
     this.syncEntityPositions(turnManager.allEntities);
     this.updateLighting(turnManager.allEntities);
     this.updateHud(turnManager);
+    this.updateHealthDisplays(turnManager.allEntities);
+    this.updateCombatLog(turnManager.combat.recentEvents);
   }
 }

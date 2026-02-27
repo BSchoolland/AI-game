@@ -6,4 +6,7 @@ export interface EntityStats {
   hp: number;
   maxHp: number;
   name: string;
+  ac: number;
+  attackBonus: number;
+  damageDice: string;
 }

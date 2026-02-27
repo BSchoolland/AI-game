@@ -12,7 +12,7 @@ export class WispEnemy extends Enemy {
   private agitated = false;
 
   constructor(pos: GridPosition) {
-    super(pos, { hp: 1, maxHp: 1, name: "Wisp" }, 0x7ec8e3, 5);
+    super(pos, { hp: 1, maxHp: 1, name: "Wisp", ac: 15, attackBonus: 4, damageDice: "1d3" }, 0x7ec8e3, 5);
   }
 
   decideTurn(ctx: TurnContext): void {
@@ -23,6 +23,10 @@ export class WispEnemy extends Enemy {
     this.agitated = dist <= 3;
 
     for (let i = 0; i < this.speed; i++) {
+      if (this.agitated && player && this.isAdjacentTo(player.pos)) {
+        ctx.combat.attack(this, player);
+        return;
+      }
       if (this.agitated && player) {
         // When agitated: dart toward the player
         this.moveToward(player.pos, ctx, "blink");
