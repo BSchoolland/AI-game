@@ -6,6 +6,9 @@ export interface MapGenConfig {
   wallDensity: number;          // 0-1, fraction of interior cells targeted as wall
   wallLength: [number, number]; // [min, max] tiles per wall segment
   wallBends: [number, number];  // [min, max] bends per segment
+  boulderDensity: number;       // 0-1, fraction of interior cells targeted as boulder walls
+  boulderSize: [number, number]; // [min, max] radius of each boulder cluster
+  breachThreshold: number;       // sigmoid midpoint: region ratio at which breach probability is 50% (lower = breach more)
   enemyCount: number;
   minEnemyDistance: number;     // minimum manhattan distance from player for enemy spawns
   seed: number;
@@ -47,7 +50,7 @@ function shuffle<T>(arr: T[], rng: () => number): T[] {
 // --- Generator ---
 
 export function generateRoom(config: MapGenConfig): RoomData {
-  const { width, height, wallDensity, wallLength, wallBends, enemyCount, minEnemyDistance, seed } = config;
+  const { width, height, wallDensity, wallLength, wallBends, boulderDensity, boulderSize, breachThreshold, enemyCount, minEnemyDistance, seed } = config;
   const rng = createRng(seed);
 
   // 1. Initialize grid: floor interior, wall border
@@ -114,6 +117,42 @@ export function generateRoom(config: MapGenConfig): RoomData {
     }
   }
 
+  // 2b. Place boulder clusters — roughly circular blobs of wall
+  const targetBoulders = Math.floor(boulderDensity * interiorCells);
+  let bouldersPlaced = 0;
+  let boulderAttempts = 0;
+  const maxBoulderAttempts = targetBoulders * 10;
+
+  while (bouldersPlaced < targetBoulders && boulderAttempts < maxBoulderAttempts) {
+    boulderAttempts++;
+
+    // Random interior center
+    const cx = randInt(rng, 2, width - 3);
+    const cy = randInt(rng, 2, height - 3);
+    const radius = randInt(rng, boulderSize[0], boulderSize[1]);
+
+    // Fill a noisy circle: for each cell within the radius, place wall
+    // with probability that falls off from center (gives irregular edges)
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        const px = cx + dx;
+        const py = cy + dy;
+        if (px < 1 || px >= width - 1 || py < 1 || py >= height - 1) continue;
+        if (tiles[py][px] !== TileType.Floor) continue;
+
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist > radius) continue;
+
+        // Probability falls off toward edges for organic shape
+        const falloff = 1 - dist / (radius + 1);
+        if (rng() < falloff) {
+          tiles[py][px] = TileType.Wall;
+          bouldersPlaced++;
+        }
+      }
+    }
+  }
+
   // 3. Find all connected floor regions, sorted largest first
   const allRegions: GridPosition[][] = [];
   const regionVisited = new Set<string>();
@@ -154,7 +193,6 @@ export function generateRoom(config: MapGenConfig): RoomData {
   //    Sigmoid centered on threshold ratio: larger regions more likely to breach,
   //    smaller ones more likely to fill, but never 0% or 100%.
   const totalFloor = allRegions.reduce((sum, r) => sum + r.length, 0);
-  const breachThreshold = 0.05; // 50/50 at 5% of total floor
   const steepness = 80;         // how quickly probability transitions
 
   for (let i = 1; i < allRegions.length; i++) {

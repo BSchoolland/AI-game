@@ -6,6 +6,7 @@ import type { InputProvider } from "./InputManager.js";
 import { KeyboardInputProvider } from "./InputManager.js";
 import { Renderer } from "./Renderer.js";
 import { generateRoom } from "./mapgen.js";
+import { MAP_PRESETS } from "./mapPresets.js";
 import { Room } from "./Room.js";
 import { TurnManager } from "./TurnManager.js";
 import { findFullPath } from "./pathfinding.js";
@@ -33,13 +34,7 @@ export class Game {
 
   static create(app: Application, inputProvider?: InputProvider): Game {
     const roomData = generateRoom({
-      width: 30,
-      height: 20,
-      wallDensity: 0.25,
-      wallLength: [2, 8],
-      wallBends: [0, 2],
-      enemyCount: 3,
-      minEnemyDistance: 20,
+      ...MAP_PRESETS.caves,
       seed: Date.now(),
     });
     const room = new Room(roomData);
