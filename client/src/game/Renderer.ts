@@ -198,14 +198,14 @@ export class Renderer {
     });
   }
 
-  /** Merge consecutive same-style segments into one (e.g. two leaps → one arc). */
+  /** Merge consecutive same-style segments into one (e.g. two leaps → one arc).
+   *  Slide segments are kept granular so the animation follows the actual path. */
   private collapsePath(path: PathStep[]): PathStep[] {
     if (path.length <= 2) return [...path];
     const result: PathStep[] = [path[0]];
     for (let i = 1; i < path.length; i++) {
-      const prev = result[result.length - 1];
-      // Keep the segment if the style changes; otherwise replace the previous endpoint
-      if (i === 1 || path[i].style !== path[i - 1].style) {
+      // Never collapse slide — it needs to hit every tile to avoid clipping through walls
+      if (path[i].style === "slide" || i === 1 || path[i].style !== path[i - 1].style) {
         result.push(path[i]);
       } else {
         result[result.length - 1] = path[i];

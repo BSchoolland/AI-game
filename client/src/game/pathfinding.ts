@@ -1,0 +1,90 @@
+import { Direction, directionToDelta, type GridPosition } from "shared";
+import type { Room } from "./Room.js";
+import type { Entity } from "./Entity.js";
+
+interface Node {
+  x: number;
+  y: number;
+  g: number;
+  f: number;
+  parent: Node | null;
+  dir: Direction | null; // direction taken to reach this node
+}
+
+const DIRS = [Direction.Up, Direction.Down, Direction.Left, Direction.Right];
+
+/**
+ * A* pathfinding on the room grid. Returns the direction of the first step
+ * toward `to`, or null if no path exists. Walls and occupied tiles are
+ * treated as impassable (except `to` itself, so we can path toward an
+ * occupied target like the player).
+ */
+export function findPath(
+  from: GridPosition,
+  to: GridPosition,
+  room: Room,
+  entities: Entity[],
+): Direction | null {
+  if (from.x === to.x && from.y === to.y) return null;
+
+  // Build a set of occupied positions (excluding `from` and `to`)
+  const occupied = new Set<string>();
+  for (const e of entities) {
+    if ((e.pos.x === from.x && e.pos.y === from.y) ||
+        (e.pos.x === to.x && e.pos.y === to.y)) continue;
+    occupied.add(`${e.pos.x},${e.pos.y}`);
+  }
+
+  const manhattan = (a: GridPosition, b: GridPosition) =>
+    Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
+  const start: Node = { x: from.x, y: from.y, g: 0, f: manhattan(from, to), parent: null, dir: null };
+
+  const open: Node[] = [start];
+  const closed = new Set<string>();
+
+  while (open.length > 0) {
+    // Find node with lowest f
+    let bestIdx = 0;
+    for (let i = 1; i < open.length; i++) {
+      if (open[i].f < open[bestIdx].f) bestIdx = i;
+    }
+    const current = open[bestIdx];
+    open.splice(bestIdx, 1);
+
+    if (current.x === to.x && current.y === to.y) {
+      // Trace back to the first step
+      let node = current;
+      while (node.parent && node.parent.parent) {
+        node = node.parent;
+      }
+      return node.dir;
+    }
+
+    const key = `${current.x},${current.y}`;
+    if (closed.has(key)) continue;
+    closed.add(key);
+
+    for (const dir of DIRS) {
+      const delta = directionToDelta(dir);
+      const nx = current.x + delta.x;
+      const ny = current.y + delta.y;
+      const nKey = `${nx},${ny}`;
+
+      if (closed.has(nKey)) continue;
+      if (!room.isWalkable({ x: nx, y: ny })) continue;
+
+      // Allow moving onto the target even if occupied
+      const isTarget = nx === to.x && ny === to.y;
+      if (!isTarget && occupied.has(nKey)) continue;
+
+      const g = current.g + 1;
+      const f = g + manhattan({ x: nx, y: ny }, to);
+      const neighbor: Node = { x: nx, y: ny, g, f, parent: current, dir };
+
+      open.push(neighbor);
+    }
+  }
+
+  return null; // no path
+}

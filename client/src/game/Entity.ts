@@ -8,6 +8,7 @@ import {
 } from "shared";
 import type { Room } from "./Room.js";
 import type { TurnContext } from "./TurnContext.js";
+import { findPath } from "./pathfinding.js";
 
 export type MoveStyle = "slide" | "blink" | "leap" | "dash";
 
@@ -96,30 +97,11 @@ export class Entity {
     return "wait";
   }
 
-  /** Move toward a target position (greedy closest-axis). Returns direction taken, or "wait". */
+  /** Move toward a target position using A* pathfinding. Returns direction taken, or "wait". */
   moveToward(target: GridPosition, ctx: TurnContext, style: MoveStyle = "slide"): Direction | "wait" {
-    const dx = target.x - this.pos.x;
-    const dy = target.y - this.pos.y;
-
-    // Build priority list: prefer the axis with greater distance
-    const dirs: Direction[] = [];
-    if (Math.abs(dx) >= Math.abs(dy)) {
-      if (dx > 0) dirs.push(Direction.Right);
-      if (dx < 0) dirs.push(Direction.Left);
-      if (dy > 0) dirs.push(Direction.Down);
-      if (dy < 0) dirs.push(Direction.Up);
-    } else {
-      if (dy > 0) dirs.push(Direction.Down);
-      if (dy < 0) dirs.push(Direction.Up);
-      if (dx > 0) dirs.push(Direction.Right);
-      if (dx < 0) dirs.push(Direction.Left);
-    }
-
-    for (const dir of dirs) {
-      if (this.canMove(dir, ctx)) {
-        this.move(dir, ctx, style);
-        return dir;
-      }
+    const dir = findPath(this.pos, target, ctx.room, ctx.entities);
+    if (dir && this.move(dir, ctx, style)) {
+      return dir;
     }
     return "wait";
   }
