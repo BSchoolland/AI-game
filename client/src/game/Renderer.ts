@@ -1,13 +1,34 @@
-import { Application, Container, Graphics, RenderTexture, Sprite, Text, Texture, Ticker } from "pixi.js";
+import { Application, Assets, Container, Graphics, RenderTexture, Sprite, Text, Texture, Ticker } from "pixi.js";
 import type { Entity } from "./Entity.js";
 import type { MoveStyle, PathStep } from "./Entity.js";
 import type { Room } from "./Room.js";
 import type { TurnManager } from "./TurnManager.js";
-import type { AttackResult } from "./CombatSystem.js";
+import type { AttackResult, DefenseType } from "./CombatSystem.js";
+import type { Roll2d6Result } from "./dice.js";
 import { getTileTexture } from "./SpriteSheet.js";
 import type { EntityId, GridPosition, LanternData } from "shared";
 
 import { TILE_SIZE } from "./constants.js";
+
+/** Map entity name → SVG sprite path. */
+const ENTITY_SPRITES: Record<string, string> = {
+  Player: "/sprites/player.svg",
+  Slime: "/sprites/slime.svg",
+  Wisp: "/sprites/wisp.svg",
+  Tracker: "/sprites/tracker.svg",
+};
+
+const entityTextureCache = new Map<string, Texture>();
+
+async function getEntityTexture(name: string): Promise<Texture | null> {
+  const path = ENTITY_SPRITES[name];
+  if (!path) return null;
+  const cached = entityTextureCache.get(name);
+  if (cached) return cached;
+  const texture = await Assets.load<Texture>(path);
+  entityTextureCache.set(name, texture);
+  return texture;
+}
 
 const SPRITE_SCALE = TILE_SIZE / 16; // 16px sprites → 48px tiles
 const ANIM_DURATION = 0.45; // seconds per entity
@@ -54,7 +75,7 @@ function createLightTexture(radiusPx: number, color: number): Texture {
 
 interface EntityVisual {
   container: Container;
-  graphics: Graphics;
+  graphics: Sprite | Graphics;
   label: Text | null;
 }
 
@@ -101,6 +122,10 @@ export class Renderer {
   /** Overlay layer for popups and game over. */
   private overlayLayer: Container;
 
+  /** Defense choice UI container. */
+  private defenseChoiceContainer: Container;
+  private defenseChoiceResolver: ((choice: DefenseType) => void) | null = null;
+
   constructor(app: Application) {
     this.app = app;
 
@@ -145,6 +170,9 @@ export class Renderer {
 
     this.overlayLayer = new Container();
     this.worldContainer.addChild(this.overlayLayer);
+
+    this.defenseChoiceContainer = new Container();
+    this.worldContainer.addChild(this.defenseChoiceContainer);
 
     this.app.renderer.on("resize", () => this.rescale());
   }
@@ -237,7 +265,7 @@ export class Renderer {
   }
 
   /** Ensure a persistent visual exists for each entity, create/remove as needed. */
-  private ensureVisuals(entities: Entity[]): void {
+  ensureVisuals(entities: Entity[]): void {
     const activeIds = new Set(entities.map((e) => e.id));
 
     for (const [id, visual] of this.entityVisuals) {
@@ -251,11 +279,13 @@ export class Renderer {
       if (this.entityVisuals.has(entity.id)) continue;
 
       const container = new Container();
-      const graphics = new Graphics();
-      graphics
+
+      // Fallback circle while SVG loads (or if no SVG exists)
+      const fallback = new Graphics();
+      fallback
         .circle(TILE_SIZE / 2, TILE_SIZE / 2, TILE_SIZE / 3)
         .fill(entity.color);
-      container.addChild(graphics);
+      container.addChild(fallback);
 
       let label: Text | null = null;
       if (entity.entityType === "enemy") {
@@ -269,7 +299,20 @@ export class Renderer {
       }
 
       this.entityLayer.addChild(container);
-      this.entityVisuals.set(entity.id, { container, graphics, label });
+      const visual: EntityVisual = { container, graphics: fallback, label };
+      this.entityVisuals.set(entity.id, visual);
+
+      // Async: replace circle with SVG sprite once loaded
+      getEntityTexture(entity.stats.name).then((texture) => {
+        if (!texture) return;
+        texture.source.scaleMode = "linear";
+        const sprite = new Sprite(texture);
+        sprite.width = TILE_SIZE;
+        sprite.height = TILE_SIZE;
+        container.removeChild(fallback);
+        container.addChildAt(sprite, 0);
+        visual.graphics = sprite;
+      });
     }
   }
 
@@ -289,7 +332,7 @@ export class Renderer {
   }
 
   /** Animate a single entity along its path. */
-  private animateEntity(entity: Entity, allEntities: Entity[]): Promise<void> {
+  animateEntity(entity: Entity, allEntities: Entity[]): Promise<void> {
     const visual = this.entityVisuals.get(entity.id);
     if (!visual || entity.path.length <= 1) return Promise.resolve();
 
@@ -426,8 +469,8 @@ export class Renderer {
     visual.container.alpha = 1;
   }
 
-  /** Animate a lunge attack: attacker lunges toward target, defender flashes, popup appears. */
-  private animateAttackLunge(attacker: Entity, result: AttackResult): Promise<void> {
+  /** Full lunge animation (for simple cases: miss, or non-player-defending hits). */
+  animateAttackLunge(attacker: Entity, result: AttackResult): Promise<void> {
     const visual = this.entityVisuals.get(attacker.id);
     if (!visual) return Promise.resolve();
 
@@ -450,23 +493,20 @@ export class Renderer {
         elapsed += ticker.deltaMS / 1000;
 
         if (elapsed < LUNGE_OUT) {
-          // Lunge toward target
           const t = elapsed / LUNGE_OUT;
-          const e = 1 - (1 - t) * (1 - t); // easeOut
+          const e = 1 - (1 - t) * (1 - t);
           visual.container.position.set(
             startX + (lungeX - startX) * e,
             startY + (lungeY - startY) * e,
           );
         } else if (elapsed < LUNGE_OUT + LUNGE_BACK) {
-          // Impact: flash defender + show popup (once)
           if (!popupShown) {
             popupShown = true;
             this.showDamagePopup(result);
-            if (result.hit) {
+            if (result.hit && result.finalDamage > 0) {
               this.flashEntity(result.targetId, 0.2);
             }
           }
-          // Return to start
           const t = (elapsed - LUNGE_OUT) / LUNGE_BACK;
           visual.container.position.set(
             lungeX + (startX - lungeX) * t,
@@ -479,6 +519,76 @@ export class Renderer {
         }
       };
 
+      this.app.ticker.add(onTick);
+    });
+  }
+
+  /** Lunge OUT: attacker moves 45% toward target, then freezes. */
+  animateLungeOut(attackerId: EntityId, targetPos: GridPosition): Promise<void> {
+    const visual = this.entityVisuals.get(attackerId);
+    if (!visual) return Promise.resolve();
+
+    const startX = visual.container.position.x;
+    const startY = visual.container.position.y;
+    const targetX = targetPos.x * TILE_SIZE;
+    const targetY = targetPos.y * TILE_SIZE;
+    const lungeX = startX + (targetX - startX) * 0.45;
+    const lungeY = startY + (targetY - startY) * 0.45;
+
+    const LUNGE_OUT = 0.08;
+
+    return new Promise<void>((resolve) => {
+      let elapsed = 0;
+      const onTick = (ticker: Ticker) => {
+        elapsed += ticker.deltaMS / 1000;
+        const t = Math.min(elapsed / LUNGE_OUT, 1);
+        const e = 1 - (1 - t) * (1 - t);
+        visual.container.position.set(
+          startX + (lungeX - startX) * e,
+          startY + (lungeY - startY) * e,
+        );
+        if (t >= 1) {
+          this.app.ticker.remove(onTick);
+          resolve();
+        }
+      };
+      this.app.ticker.add(onTick);
+    });
+  }
+
+  /** Lunge BACK: return attacker to grid position. Shows popup + flash. */
+  animateLungeBack(attackerId: EntityId, attackerGridPos: GridPosition, result: AttackResult): Promise<void> {
+    const visual = this.entityVisuals.get(attackerId);
+    if (!visual) return Promise.resolve();
+
+    const lungeX = visual.container.position.x;
+    const lungeY = visual.container.position.y;
+    const startX = attackerGridPos.x * TILE_SIZE;
+    const startY = attackerGridPos.y * TILE_SIZE;
+
+    // Show popup and flash at the start of the back phase
+    this.showDamagePopup(result);
+    if (result.hit && result.finalDamage > 0) {
+      this.flashEntity(result.targetId, 0.2);
+    }
+
+    const LUNGE_BACK = 0.14;
+
+    return new Promise<void>((resolve) => {
+      let elapsed = 0;
+      const onTick = (ticker: Ticker) => {
+        elapsed += ticker.deltaMS / 1000;
+        const t = Math.min(elapsed / LUNGE_BACK, 1);
+        visual.container.position.set(
+          lungeX + (startX - lungeX) * t,
+          lungeY + (startY - lungeY) * t,
+        );
+        if (t >= 1) {
+          visual.container.position.set(startX, startY);
+          this.app.ticker.remove(onTick);
+          resolve();
+        }
+      };
       this.app.ticker.add(onTick);
     });
   }
@@ -501,12 +611,9 @@ export class Renderer {
   }
 
   /** Animate all entities along their recorded paths, one at a time.
-   *  If turnEvents is provided, attack lunge animations play after each
-   *  entity's movement for any attacks they made.
    *  Optional `onEntityDone` fires after each entity finishes animating. */
   async animateTurn(
     entities: Entity[],
-    turnEvents?: AttackResult[],
     onEntityDone?: (entity: Entity) => void,
   ): Promise<void> {
     this.ensureVisuals(entities);
@@ -528,14 +635,6 @@ export class Renderer {
     for (const entity of entities) {
       await this.animateEntity(entity, entities);
       onEntityDone?.(entity);
-
-      // Play attack lunge animations for this entity
-      if (turnEvents) {
-        const attacks = turnEvents.filter((e) => e.attackerId === entity.id);
-        for (const attack of attacks) {
-          await this.animateAttackLunge(entity, attack);
-        }
-      }
     }
   }
 
@@ -727,12 +826,18 @@ export class Renderer {
     if (!result.hit) {
       text = "MISS";
       color = 0xffff44;
-    } else if (result.critical) {
-      text = `CRIT! -${result.damageTotal}`;
-      color = 0xff2222;
-    } else {
-      text = `-${result.damageTotal}`;
+    } else if (result.defense.success && result.defense.type === "dodge") {
+      text = "DODGED";
+      color = 0x44ddff;
+    } else if (result.defense.success && result.defense.type === "block" && result.finalDamage === 0) {
+      text = "BLOCKED";
+      color = 0x44ddff;
+    } else if (result.finalDamage > 0) {
+      text = `-${result.finalDamage}`;
       color = 0xff6644;
+    } else {
+      text = "BLOCKED";
+      color = 0x44ddff;
     }
 
     const popup = new Text({
@@ -818,25 +923,257 @@ export class Renderer {
     for (let i = 0; i < display.length; i++) {
       const e = display[i];
       let line: string;
+      let color: number;
+
+      const rollStr = `${e.attackRoll.total}≤${e.accuracy}`;
       if (!e.hit) {
-        line = `${e.attackerName} -> ${e.defenderName}: ${e.attackTotal} vs AC${e.defenderAC} MISS`;
+        line = `${e.attackerName} → ${e.defenderName}: ${rollStr} MISS`;
+        color = 0x888888;
       } else {
-        const crit = e.critical ? " CRIT!" : "";
-        line = `${e.attackerName} -> ${e.defenderName}: ${e.attackTotal} vs AC${e.defenderAC} HIT${crit} ${e.damageTotal}dmg`;
+        let defStr = "";
+        if (e.defense.type !== "none" && e.defense.roll) {
+          const dType = e.defense.type.charAt(0).toUpperCase() + e.defense.type.slice(1);
+          const dRollStr = `${e.defense.roll.total}≤${e.defense.accuracy}`;
+          defStr = e.defense.success
+            ? `, ${dType} ${dRollStr} ${e.defense.type === "dodge" ? "DODGED" : `BLOCKED(${e.defense.damageNegated})`}`
+            : `, ${dType} ${dRollStr} FAIL`;
+        }
+        line = `${e.attackerName} → ${e.defenderName}: ${rollStr} HIT${defStr} -${e.finalDamage}`;
+        color = e.finalDamage > 0 ? 0xff8866 : 0x44ddff;
       }
 
       const text = new Text({
         text: line,
-        style: {
-          fill: e.hit ? 0xff8866 : 0x888888,
-          fontSize: 10,
-          fontFamily: "monospace",
-        },
+        style: { fill: color, fontSize: 10, fontFamily: "monospace" },
       });
-      text.position.set(this.worldWidth - 320, 4 + i * lineHeight);
+      text.position.set(this.worldWidth - 380, 4 + i * lineHeight);
       this.combatLogContainer.addChild(text);
       this.combatLogTexts.push(text);
     }
+  }
+
+  /** Animate a 2d6 dice roll with tumbling, result indicator, and hold. */
+  animateDiceRoll(roll: Roll2d6Result, label: string, target: number, success: boolean): Promise<void> {
+    const cx = this.worldWidth / 2;
+    const cy = this.worldHeight / 2 - 30;
+    const diceSize = 44;
+    const gap = 16;
+
+    const container = new Container();
+    this.overlayLayer.addChild(container);
+
+    // Semi-transparent backdrop
+    const backdrop = new Graphics();
+    backdrop.roundRect(cx - 90, cy - 55, 180, 130, 8).fill({ color: 0x000000, alpha: 0.75 });
+    container.addChild(backdrop);
+
+    // Label
+    const labelText = new Text({
+      text: label,
+      style: { fill: 0xdddddd, fontSize: 12, fontFamily: "monospace", fontWeight: "bold" },
+    });
+    labelText.anchor.set(0.5);
+    labelText.position.set(cx, cy - 40);
+    container.addChild(labelText);
+
+    // Dice backgrounds (will be redrawn with color on result)
+    const die1Bg = new Graphics();
+    const die2Bg = new Graphics();
+    const drawDiceBg = (g: Graphics, x: number, borderColor: number) => {
+      g.clear();
+      g.roundRect(x, cy - diceSize / 2, diceSize, diceSize, 6).fill(0x222222);
+      g.roundRect(x, cy - diceSize / 2, diceSize, diceSize, 6).stroke({ width: 2, color: borderColor });
+    };
+    drawDiceBg(die1Bg, cx - gap / 2 - diceSize, 0x666666);
+    drawDiceBg(die2Bg, cx + gap / 2, 0x666666);
+    container.addChild(die1Bg);
+    container.addChild(die2Bg);
+
+    // Dice value texts
+    const dieStyle = { fill: 0xffffff, fontSize: 22, fontFamily: "monospace", fontWeight: "bold" as const };
+    const die1Text = new Text({ text: "?", style: dieStyle });
+    die1Text.anchor.set(0.5);
+    die1Text.position.set(cx - gap / 2 - diceSize / 2, cy);
+    container.addChild(die1Text);
+
+    const die2Text = new Text({ text: "?", style: dieStyle });
+    die2Text.anchor.set(0.5);
+    die2Text.position.set(cx + gap / 2 + diceSize / 2, cy);
+    container.addChild(die2Text);
+
+    // Result text (hidden until resolved)
+    const resultText = new Text({
+      text: "",
+      style: { fill: 0xffffff, fontSize: 13, fontFamily: "monospace", fontWeight: "bold" },
+    });
+    resultText.anchor.set(0.5);
+    resultText.position.set(cx, cy + 36);
+    container.addChild(resultText);
+
+    // HIT/MISS indicator (hidden until resolved)
+    const hitMissText = new Text({
+      text: "",
+      style: { fill: 0xffffff, fontSize: 16, fontFamily: "monospace", fontWeight: "bold" },
+    });
+    hitMissText.anchor.set(0.5);
+    hitMissText.position.set(cx, cy + 54);
+    container.addChild(hitMissText);
+
+    const TUMBLE_DURATION = 0.4;
+    const HOLD_DURATION = 0.8;
+    const FADE_DURATION = 0.3;
+    let landed = false;
+
+    return new Promise<void>((resolve) => {
+      let elapsed = 0;
+
+      const onTick = (ticker: Ticker) => {
+        elapsed += ticker.deltaMS / 1000;
+
+        if (elapsed < TUMBLE_DURATION) {
+          // Tumble: random values
+          die1Text.text = String(Math.floor(Math.random() * 6) + 1);
+          die2Text.text = String(Math.floor(Math.random() * 6) + 1);
+        } else if (!landed) {
+          // Land on actual values
+          landed = true;
+          die1Text.text = String(roll.die1);
+          die2Text.text = String(roll.die2);
+          resultText.text = `${roll.total} ≤ ${target}`;
+
+          const borderColor = success ? 0x44ff44 : 0xff4444;
+          drawDiceBg(die1Bg, cx - gap / 2 - diceSize, borderColor);
+          drawDiceBg(die2Bg, cx + gap / 2, borderColor);
+
+          hitMissText.text = success ? "HIT" : "MISS";
+          hitMissText.style.fill = success ? 0x44ff44 : 0xff4444;
+        } else if (elapsed < TUMBLE_DURATION + HOLD_DURATION) {
+          // Hold — just wait
+        } else if (elapsed < TUMBLE_DURATION + HOLD_DURATION + FADE_DURATION) {
+          // Fade out
+          const fadeT = (elapsed - TUMBLE_DURATION - HOLD_DURATION) / FADE_DURATION;
+          container.alpha = 1 - fadeT;
+        } else {
+          this.app.ticker.remove(onTick);
+          this.overlayLayer.removeChild(container);
+          resolve();
+        }
+      };
+
+      this.app.ticker.add(onTick);
+    });
+  }
+
+  /** Show an "Attack [name]" button. Resolves when clicked or dismissed. */
+  showAttackButton(enemyName: string): Promise<void> {
+    const cx = this.worldWidth / 2;
+    const cy = this.worldHeight / 2 + 50;
+    const btnWidth = 140;
+    const btnHeight = 32;
+
+    const btnContainer = new Container();
+
+    const btn = new Container();
+    btn.position.set(cx - btnWidth / 2, cy);
+    btn.eventMode = "static";
+    btn.cursor = "pointer";
+
+    const bg = new Graphics();
+    bg.roundRect(0, 0, btnWidth, btnHeight, 4).fill({ color: 0x442222, alpha: 0.9 });
+    bg.roundRect(0, 0, btnWidth, btnHeight, 4).stroke({ width: 2, color: 0xff4444 });
+    btn.addChild(bg);
+
+    const text = new Text({
+      text: `Attack ${enemyName}`,
+      style: { fill: 0xffffff, fontSize: 12, fontFamily: "monospace", fontWeight: "bold" },
+    });
+    text.anchor.set(0.5);
+    text.position.set(btnWidth / 2, btnHeight / 2);
+    btn.addChild(text);
+
+    btnContainer.addChild(btn);
+    this.defenseChoiceContainer.addChild(btnContainer);
+
+    return new Promise<void>((resolve) => {
+      let resolved = false;
+      const cleanup = () => {
+        if (resolved) return;
+        resolved = true;
+        this.defenseChoiceContainer.removeChild(btnContainer);
+        document.removeEventListener("keydown", onKey);
+      };
+
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Enter" || e.key === " ") {
+          cleanup();
+          resolve();
+        }
+      };
+      document.addEventListener("keydown", onKey);
+
+      btn.on("pointerdown", () => {
+        cleanup();
+        resolve();
+      });
+    });
+  }
+
+  /** Show defense choice buttons. Returns a promise that resolves with the player's choice. */
+  showDefenseChoice(options: DefenseType[], stats: { dodgeRating?: number; blockAccuracy?: number; blockStrength?: number }): Promise<DefenseType> {
+    this.hideDefenseChoice();
+
+    const cx = this.worldWidth / 2;
+    const cy = this.worldHeight / 2 + 50;
+    const btnWidth = 120;
+    const btnHeight = 32;
+    const gap = 12;
+    const totalWidth = options.length * btnWidth + (options.length - 1) * gap;
+    let startX = cx - totalWidth / 2;
+
+    return new Promise<DefenseType>((resolve) => {
+      this.defenseChoiceResolver = resolve;
+
+      for (const option of options) {
+        let btnLabel: string;
+        if (option === "dodge") {
+          btnLabel = `Dodge (${stats.dodgeRating}/12)`;
+        } else {
+          btnLabel = `Block (${stats.blockAccuracy}/12)`;
+        }
+
+        const btn = new Container();
+        btn.position.set(startX, cy);
+        btn.eventMode = "static";
+        btn.cursor = "pointer";
+
+        const bg = new Graphics();
+        bg.roundRect(0, 0, btnWidth, btnHeight, 4).fill({ color: 0x334455, alpha: 0.9 });
+        bg.roundRect(0, 0, btnWidth, btnHeight, 4).stroke({ width: 2, color: option === "dodge" ? 0x44ddff : 0xffaa44 });
+        btn.addChild(bg);
+
+        const text = new Text({
+          text: btnLabel,
+          style: { fill: 0xffffff, fontSize: 11, fontFamily: "monospace" },
+        });
+        text.anchor.set(0.5);
+        text.position.set(btnWidth / 2, btnHeight / 2);
+        btn.addChild(text);
+
+        btn.on("pointerdown", () => {
+          this.hideDefenseChoice();
+          resolve(option);
+        });
+
+        this.defenseChoiceContainer.addChild(btn);
+        startX += btnWidth + gap;
+      }
+    });
+  }
+
+  /** Remove defense choice buttons. */
+  hideDefenseChoice(): void {
+    this.defenseChoiceContainer.removeChildren();
+    this.defenseChoiceResolver = null;
   }
 
   /** Show game over overlay. */

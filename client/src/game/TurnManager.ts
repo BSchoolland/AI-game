@@ -58,24 +58,32 @@ export class TurnManager {
     this.player.tryMove(dir, this.room, this.allEntities);
   }
 
-  /** Phase 1c: Player attacks a target. */
+  /** Phase 1c: Player attacks a target (sync — Game.ts handles visuals). */
   playerAttack(target: Entity): AttackResult {
     return this.combat.attack(this.player, target);
   }
 
-  /** Phase 2: Run enemy turns, remove dead, advance turn counter. */
-  finishTurn(): void {
-    const ctx: TurnContext = { room: this.room, entities: this.allEntities, combat: this.combat };
-    const sorted = [...this.enemies].sort((a, b) => {
+  /** Get enemies sorted by distance to player (closest first). */
+  getSortedEnemies(): Enemy[] {
+    return [...this.enemies].sort((a, b) => {
       const da = Math.abs(a.pos.x - this.player.pos.x) + Math.abs(a.pos.y - this.player.pos.y);
       const db = Math.abs(b.pos.x - this.player.pos.x) + Math.abs(b.pos.y - this.player.pos.y);
       return da - db;
     });
-    for (const enemy of sorted) {
-      if (enemy.stats.hp <= 0) continue;
-      enemy.decideTurn(ctx);
-    }
+  }
 
+  /** Run a single enemy's turn. Returns new attacks made during this turn. */
+  runSingleEnemyTurn(enemy: Enemy): AttackResult[] {
+    if (enemy.stats.hp <= 0) return [];
+
+    const ctx: TurnContext = { room: this.room, entities: this.allEntities, combat: this.combat };
+    const eventsBefore = this.combat.turnEvents.length;
+    enemy.decideTurn(ctx);
+    return this.combat.turnEvents.slice(eventsBefore);
+  }
+
+  /** Post-enemy cleanup: remove dead, advance turn counter, fire callbacks + death check. */
+  endTurn(): void {
     this.enemies = this.combat.removeDeadEnemies(this.enemies);
 
     this.turnNumber++;
@@ -95,19 +103,11 @@ export class TurnManager {
     if (action !== "wait") {
       this.movePlayerDir(action);
     }
-    this.finishTurn();
   }
 
   submitPlayerPath(path: GridPosition[]): void {
     this.beginTurn();
     this.movePlayer(path);
-    this.finishTurn();
-  }
-
-  submitPlayerAttack(target: Entity): void {
-    this.beginTurn();
-    this.playerAttack(target);
-    this.finishTurn();
   }
 }
 

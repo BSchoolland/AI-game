@@ -4,7 +4,7 @@ import type { TurnContext } from "../TurnContext.js";
 
 export class SlimeEnemy extends Enemy {
   constructor(pos: GridPosition) {
-    super(pos, { hp: 3, maxHp: 3, name: "Slime", ac: 8, attackBonus: 1, damageDice: "1d4" }, 0x44bd32, 2);
+    super(pos, { hp: 3, maxHp: 3, name: "Slime", accuracy: 6, damage: 2 }, 0x44bd32, 2);
   }
 
   decideTurn(ctx: TurnContext): void {

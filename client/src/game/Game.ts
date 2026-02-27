@@ -1,6 +1,6 @@
 import type { Application } from "pixi.js";
 import { Direction, directionToDelta, type GridPosition } from "shared";
-import { Player, type Enemy } from "./Entity.js";
+import { Player, type Enemy, type Entity } from "./Entity.js";
 import { TrackerEnemy } from "./enemies/TrackerEnemy.js";
 import type { InputProvider } from "./InputManager.js";
 import { KeyboardInputProvider } from "./InputManager.js";
@@ -10,6 +10,7 @@ import { MAP_PRESETS } from "./mapPresets.js";
 import { Room } from "./Room.js";
 import { TurnManager } from "./TurnManager.js";
 import { findFullPath } from "./pathfinding.js";
+import type { AttackResult, DefenseType } from "./CombatSystem.js";
 
 const MAX_MOVE_STEPS = 3;
 
@@ -80,6 +81,142 @@ export class Game {
     return game;
   }
 
+  // ==========================================================================
+  // Player Attack Visual Flow
+  // ==========================================================================
+
+  /** Full player attack flow with visuals: button → dice → lunge → damage. */
+  private async playerAttackFlow(target: Entity): Promise<void> {
+    // Show "Attack [name]" button and wait for confirmation
+    await this.renderer.showAttackButton(target.stats.name);
+
+    // Compute attack (sync)
+    const result = this.turnManager.playerAttack(target);
+
+    // Dice animation
+    await this.renderer.animateDiceRoll(result.attackRoll, "Attack", result.accuracy, result.hit);
+
+    if (result.hit) {
+      // Player attacks enemy — enemy defense already auto-resolved in CombatSystem
+      await this.renderer.animateAttackLunge(this.turnManager.player, result);
+    } else {
+      // Miss popup at target position
+      this.renderer.showDamagePopup(result);
+    }
+
+    this.renderer.updateHealthDisplays(this.turnManager.allEntities);
+  }
+
+  // ==========================================================================
+  // Enemy Turn Visual Flow
+  // ==========================================================================
+
+  /** Run and animate all enemy turns with interactive defense for player-targeting attacks. */
+  private async runAndAnimateEnemyTurns(): Promise<void> {
+    const sorted = this.turnManager.getSortedEnemies();
+    const allEntities = this.turnManager.allEntities;
+
+    for (const enemy of sorted) {
+      if (enemy.stats.hp <= 0) continue;
+
+      // Run this enemy's game logic (sync)
+      const attacks = this.turnManager.runSingleEnemyTurn(enemy);
+
+      // Animate this enemy's movement
+      this.renderer.ensureVisuals(allEntities);
+      await this.renderer.animateEntity(enemy, allEntities);
+
+      // Handle attacks this enemy made
+      for (const attack of attacks) {
+        if (attack.isPlayerDefending && attack.hit) {
+          // Interactive defense flow
+          await this.animateEnemyAttackWithDefense(enemy, attack);
+        } else {
+          // Simple lunge (miss, or attack on non-player)
+          await this.renderer.animateAttackLunge(enemy, attack);
+        }
+
+        this.renderer.updateHealthDisplays(allEntities);
+      }
+
+      if (this.turnManager.player.stats.hp <= 0) break;
+    }
+  }
+
+  /** Animate an enemy attack on the player with interactive defense. */
+  private async animateEnemyAttackWithDefense(enemy: Enemy, attack: AttackResult): Promise<void> {
+    const player = this.turnManager.player;
+
+    // Lunge OUT — freeze at impact
+    await this.renderer.animateLungeOut(enemy.id, attack.targetPos);
+
+    // Resolve defense
+    const options = this.turnManager.combat.getDefenseOptions(player);
+    if (options.length > 0) {
+      // Prompt player for defense choice
+      const choice = await this.promptPlayerDefense(options);
+
+      // Resolve defense (sync — rolls dice, applies damage)
+      this.turnManager.combat.resolveDefense(attack, choice, player);
+
+      // Show defense dice animation
+      const def = attack.defense;
+      await this.renderer.animateDiceRoll(def.roll!, choice === "dodge" ? "Dodge" : "Block", def.accuracy!, def.success);
+    } else {
+      // No defense options — apply raw damage
+      this.turnManager.combat.resolveNoDefense(attack, player);
+    }
+
+    // Lunge BACK + damage popup
+    await this.renderer.animateLungeBack(enemy.id, attack.attackerPos, attack);
+  }
+
+  /** Prompt the player to choose a defense type. Shows buttons + listens for keyboard. */
+  private promptPlayerDefense(options: DefenseType[]): Promise<DefenseType> {
+    const stats = this.turnManager.player.stats;
+
+    // If only one option, auto-select it (no buttons needed)
+    if (options.length === 1) {
+      return Promise.resolve(options[0]);
+    }
+
+    return new Promise<DefenseType>((resolve) => {
+      let resolved = false;
+      const cleanup = () => {
+        if (resolved) return;
+        resolved = true;
+        this.renderer.hideDefenseChoice();
+        document.removeEventListener("keydown", onKey);
+      };
+
+      const onKey = (e: KeyboardEvent) => {
+        const key = e.key.toLowerCase();
+        if ((key === "1" || key === "d") && options.includes("dodge")) {
+          cleanup();
+          resolve("dodge");
+        } else if ((key === "2" || key === "b") && options.includes("block")) {
+          cleanup();
+          resolve("block");
+        }
+      };
+
+      document.addEventListener("keydown", onKey);
+
+      // Show clickable buttons via renderer
+      this.renderer.showDefenseChoice(options, stats).then((choice) => {
+        if (!resolved) {
+          resolved = true;
+          document.removeEventListener("keydown", onKey);
+          resolve(choice);
+        }
+      });
+    });
+  }
+
+  // ==========================================================================
+  // Input Handling
+  // ==========================================================================
+
   private handleDirection(dir: Direction): void {
     const delta = directionToDelta(dir);
     const newCursor: GridPosition = {
@@ -97,11 +234,10 @@ export class Game {
 
       this.cursorPos = newCursor;
 
-      // Check if an enemy is at the cursor
       const enemyAtCursor = this.turnManager.enemies.find(
         (e) => e.pos.x === newCursor.x && e.pos.y === newCursor.y,
       );
-      this.gameMode = "attack"; // always red during follow-up
+      this.gameMode = "attack";
       this.attackTarget = enemyAtCursor ?? null;
       this.drawPreview();
       return;
@@ -110,7 +246,6 @@ export class Game {
     // Normal mode
     if (!this.turnManager.room.isWalkable(newCursor)) return;
 
-    // Check if an enemy is at the new cursor position AND it's adjacent to the player
     const enemyAtCursor = this.turnManager.enemies.find(
       (e) => e.pos.x === newCursor.x && e.pos.y === newCursor.y,
     );
@@ -126,10 +261,8 @@ export class Game {
       return;
     }
 
-    // Cursor can't land on enemies outside attack range
     if (enemyAtCursor) return;
 
-    // Move mode
     const path = findFullPath(
       playerPos,
       newCursor,
@@ -161,9 +294,11 @@ export class Game {
 
     if (this.gameMode === "attack" && this.attackTarget) {
       // Direct attack from standing position
-      this.turnManager.playerAttack(this.attackTarget);
-      this.turnManager.finishTurn();
-      await this.animateAndCleanup(room, player);
+      await this.playerAttackFlow(this.attackTarget);
+      // Enemy turns
+      await this.runAndAnimateEnemyTurns();
+      this.turnManager.endTurn();
+      this.finishTurnCleanup();
       return;
     }
 
@@ -173,18 +308,25 @@ export class Game {
       this.turnManager.movePlayer(this.plannedPath);
     }
 
+    // Animate player movement
+    this.renderer.drawRoom(room);
+    this.renderer.updateHud(this.turnManager);
+    await this.renderer.animateTurn(this.turnManager.allEntities, (entity) => {
+      if (entity !== player) return;
+      if (room.lightLanternAt(player.pos)) {
+        this.renderer.drawLanternSprites();
+        this.renderer.updateLighting(this.turnManager.allEntities);
+      }
+    });
+
+    // Reset player path so it won't replay
+    player.clearPath();
+    player.path.push({ pos: { ...player.pos }, style: "slide" });
+    this.renderer.syncEntityPositions(this.turnManager.allEntities);
+
     // Check for follow-up attack opportunity after moving
     const adjacentEnemies = this.getAdjacentEnemies();
     if (!isWait && adjacentEnemies.length > 0) {
-      // Animate just the player movement first
-      this.renderer.drawRoom(room);
-      this.renderer.updateHud(this.turnManager);
-      await this.renderer.animateTurn(this.turnManager.allEntities);
-
-      // Reset player path so it won't replay in phase 2
-      player.clearPath();
-      player.path.push({ pos: { ...player.pos }, style: "slide" });
-      this.renderer.syncEntityPositions(this.turnManager.allEntities);
       this.renderer.updateHealthDisplays(this.turnManager.allEntities);
 
       // Enter follow-up attack mode
@@ -197,9 +339,10 @@ export class Game {
       return;
     }
 
-    // No follow-up — finish turn normally
-    this.turnManager.finishTurn();
-    await this.animateAndCleanup(room, player);
+    // No follow-up — run enemy turns
+    await this.runAndAnimateEnemyTurns();
+    this.turnManager.endTurn();
+    this.finishTurnCleanup();
   }
 
   private async handleFollowUpConfirm(): Promise<void> {
@@ -209,47 +352,29 @@ export class Game {
 
     // Player attacks if targeting an enemy, otherwise skips
     if (this.gameMode === "attack" && this.attackTarget) {
-      this.turnManager.playerAttack(this.attackTarget);
+      await this.playerAttackFlow(this.attackTarget);
     }
 
-    this.turnManager.finishTurn();
-
-    const room = this.turnManager.room;
-    const player = this.turnManager.player;
-    await this.animateAndCleanup(room, player);
+    // Enemy turns
+    await this.runAndAnimateEnemyTurns();
+    this.turnManager.endTurn();
+    this.finishTurnCleanup();
   }
 
-  /** Animate the full turn (movements + attacks), then clean up UI state. */
-  private async animateAndCleanup(room: Room, player: typeof this.turnManager.player): Promise<void> {
-    const turnEvents = this.turnManager.combat.turnEvents;
-
-    this.renderer.drawRoom(room);
-    this.renderer.updateHud(this.turnManager);
-    await this.renderer.animateTurn(this.turnManager.allEntities, turnEvents, (entity) => {
-      if (entity !== player) return;
-      let lanternsChanged = false;
-      for (const step of player.path) {
-        if (room.lightLanternAt(step.pos)) lanternsChanged = true;
-      }
-      if (room.lightLanternAt(player.pos)) lanternsChanged = true;
-      if (lanternsChanged) {
-        this.renderer.drawLanternSprites();
-        this.renderer.updateLighting(this.turnManager.allEntities);
-      }
-    });
-
-    // Snap to final positions
+  /** Clean up after all animations are done: sync positions, update UI, re-enable input. */
+  private finishTurnCleanup(): void {
     for (const entity of this.turnManager.allEntities) {
       entity.clearPath();
     }
     this.renderer.syncEntityPositions(this.turnManager.allEntities);
     this.renderer.updateHealthDisplays(this.turnManager.allEntities);
     this.renderer.updateCombatLog(this.turnManager.combat.recentEvents);
+    this.renderer.updateHud(this.turnManager);
 
     if (this.gameOver) return;
 
     // Reset for next turn
-    this.cursorPos = { ...player.pos };
+    this.cursorPos = { ...this.turnManager.player.pos };
     this.plannedPath = [];
     this.gameMode = "move";
     this.attackTarget = null;
