@@ -88,3 +88,78 @@ export function findPath(
 
   return null; // no path
 }
+
+/**
+ * A* pathfinding that returns the full path as a list of positions
+ * (including `from`). Returns null if no path exists.
+ * Entities at `from` and `to` are excluded from blocking.
+ */
+export function findFullPath(
+  from: GridPosition,
+  to: GridPosition,
+  room: Room,
+  entities: Entity[],
+): GridPosition[] | null {
+  if (from.x === to.x && from.y === to.y) return [{ ...from }];
+
+  const occupied = new Set<string>();
+  for (const e of entities) {
+    if ((e.pos.x === from.x && e.pos.y === from.y) ||
+        (e.pos.x === to.x && e.pos.y === to.y)) continue;
+    occupied.add(`${e.pos.x},${e.pos.y}`);
+  }
+
+  const manhattan = (a: GridPosition, b: GridPosition) =>
+    Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
+  const start: Node = { x: from.x, y: from.y, g: 0, f: manhattan(from, to), parent: null, dir: null };
+
+  const open: Node[] = [start];
+  const closed = new Set<string>();
+
+  while (open.length > 0) {
+    let bestIdx = 0;
+    for (let i = 1; i < open.length; i++) {
+      if (open[i].f < open[bestIdx].f) bestIdx = i;
+    }
+    const current = open[bestIdx];
+    open.splice(bestIdx, 1);
+
+    if (current.x === to.x && current.y === to.y) {
+      // Trace back the full path
+      const result: GridPosition[] = [];
+      let node: Node | null = current;
+      while (node) {
+        result.push({ x: node.x, y: node.y });
+        node = node.parent;
+      }
+      result.reverse();
+      return result;
+    }
+
+    const key = `${current.x},${current.y}`;
+    if (closed.has(key)) continue;
+    closed.add(key);
+
+    for (const dir of DIRS) {
+      const delta = directionToDelta(dir);
+      const nx = current.x + delta.x;
+      const ny = current.y + delta.y;
+      const nKey = `${nx},${ny}`;
+
+      if (closed.has(nKey)) continue;
+      if (!room.isWalkable({ x: nx, y: ny })) continue;
+
+      const isTarget = nx === to.x && ny === to.y;
+      if (!isTarget && occupied.has(nKey)) continue;
+
+      const g = current.g + 1;
+      const f = g + manhattan({ x: nx, y: ny }, to);
+      const neighbor: Node = { x: nx, y: ny, g, f, parent: current, dir };
+
+      open.push(neighbor);
+    }
+  }
+
+  return null;
+}

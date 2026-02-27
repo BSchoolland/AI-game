@@ -4,7 +4,7 @@ import type { MoveStyle, PathStep } from "./Entity.js";
 import type { Room } from "./Room.js";
 import type { TurnManager } from "./TurnManager.js";
 import { getTileTexture } from "./SpriteSheet.js";
-import type { EntityId } from "shared";
+import type { EntityId, GridPosition } from "shared";
 
 import { TILE_SIZE } from "./constants.js";
 
@@ -32,6 +32,7 @@ export class Renderer {
   private tileLayer: Container;
   private gridLayer: Graphics;
   private entityLayer: Container;
+  private cursorLayer: Graphics;
   private hudLayer: Container;
   private turnText: Text;
   private hpText: Text;
@@ -53,6 +54,9 @@ export class Renderer {
 
     this.entityLayer = new Container();
     this.app.stage.addChild(this.entityLayer);
+
+    this.cursorLayer = new Graphics();
+    this.app.stage.addChild(this.cursorLayer);
 
     this.hudLayer = new Container();
     this.app.stage.addChild(this.hudLayer);
@@ -306,6 +310,79 @@ export class Renderer {
     for (const entity of entities) {
       await this.animateEntity(entity);
     }
+  }
+
+  /** Draw a highlighted square at the cursor position. */
+  drawCursor(pos: GridPosition): void {
+    const px = pos.x * TILE_SIZE;
+    const py = pos.y * TILE_SIZE;
+    // Fill
+    this.cursorLayer
+      .rect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4)
+      .fill({ color: 0xffffff, alpha: 0.15 });
+    // Outline
+    this.cursorLayer
+      .rect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4)
+      .stroke({ width: 2, color: 0xffffff, alpha: 0.7 });
+  }
+
+  /** Draw a smooth Catmull-Rom curve through the path tile centers. */
+  drawPathPreview(path: GridPosition[]): void {
+    if (path.length < 2) return;
+
+    // Convert grid positions to pixel centers
+    const points = path.map(p => ({
+      x: p.x * TILE_SIZE + TILE_SIZE / 2,
+      y: p.y * TILE_SIZE + TILE_SIZE / 2,
+    }));
+
+    this.cursorLayer.moveTo(points[0].x, points[0].y);
+
+    if (points.length === 2) {
+      // Simple line for 2 points
+      this.cursorLayer.lineTo(points[1].x, points[1].y);
+    } else {
+      // Catmull-Rom → cubic bezier conversion
+      for (let i = 0; i < points.length - 1; i++) {
+        const p0 = points[Math.max(i - 1, 0)];
+        const p1 = points[i];
+        const p2 = points[i + 1];
+        const p3 = points[Math.min(i + 2, points.length - 1)];
+
+        const cp1x = p1.x + (p2.x - p0.x) / 6;
+        const cp1y = p1.y + (p2.y - p0.y) / 6;
+        const cp2x = p2.x - (p3.x - p1.x) / 6;
+        const cp2y = p2.y - (p3.y - p1.y) / 6;
+
+        this.cursorLayer.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y);
+      }
+    }
+
+    this.cursorLayer.stroke({ width: 3, color: 0xffffff, alpha: 0.4 });
+
+    // Arrowhead at the end
+    const tip = points[points.length - 1];
+    const prev = points[points.length - 2];
+    const angle = Math.atan2(tip.y - prev.y, tip.x - prev.x);
+    const arrowLen = 10;
+    const arrowSpread = Math.PI / 5;
+
+    this.cursorLayer.moveTo(tip.x, tip.y);
+    this.cursorLayer.lineTo(
+      tip.x - arrowLen * Math.cos(angle - arrowSpread),
+      tip.y - arrowLen * Math.sin(angle - arrowSpread),
+    );
+    this.cursorLayer.lineTo(
+      tip.x - arrowLen * Math.cos(angle + arrowSpread),
+      tip.y - arrowLen * Math.sin(angle + arrowSpread),
+    );
+    this.cursorLayer.lineTo(tip.x, tip.y);
+    this.cursorLayer.fill({ color: 0xffffff, alpha: 0.4 });
+  }
+
+  /** Clear cursor and path preview. */
+  clearPreview(): void {
+    this.cursorLayer.clear();
   }
 
   updateHud(turnManager: TurnManager): void {

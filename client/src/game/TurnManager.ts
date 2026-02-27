@@ -1,4 +1,4 @@
-import type { Direction } from "shared";
+import type { Direction, GridPosition } from "shared";
 import type { Entity, Enemy, Player } from "./Entity.js";
 import type { Room } from "./Room.js";
 import type { TurnContext } from "./TurnContext.js";
@@ -42,7 +42,27 @@ export class TurnManager {
       this.player.tryMove(action, this.room, this.allEntities);
     }
 
-    // Enemies act
+    this.runEnemiesAndAdvance();
+  }
+
+  /** Walk the player along a pre-computed path, then run enemy turns. */
+  submitPlayerPath(path: GridPosition[]): void {
+    // Snapshot starting positions for animation paths
+    for (const entity of this.allEntities) {
+      entity.clearPath();
+      entity.path.push({ pos: { ...entity.pos }, style: "slide" });
+    }
+
+    // Walk player through each position in the path (skip index 0, which is current pos)
+    for (let i = 1; i < path.length; i++) {
+      this.player.pos = { ...path[i] };
+      this.player.path.push({ pos: { ...path[i] }, style: "slide" });
+    }
+
+    this.runEnemiesAndAdvance();
+  }
+
+  private runEnemiesAndAdvance(): void {
     const ctx: TurnContext = { room: this.room, entities: this.allEntities };
     for (const enemy of this.enemies) {
       enemy.decideTurn(ctx);
