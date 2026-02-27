@@ -10,16 +10,19 @@ export class SlimeEnemy extends Enemy {
   decideTurn(ctx: TurnContext): void {
     const player = this.findNearest("player", ctx);
 
+    // Move first (skip if already adjacent to player)
     for (let i = 0; i < this.speed; i++) {
-      if (player && this.isAdjacentTo(player.pos) && Math.random() < 0.5) {
-        ctx.combat.attack(this, player);
-        return;
-      }
+      if (player && this.isAdjacentTo(player.pos)) break;
       if (player && Math.random() < 0.5) {
         this.moveToward(player.pos, ctx, "leap");
       } else {
         this.moveRandom(ctx, "leap");
       }
+    }
+
+    // Then attack if adjacent (same rule as player: move then attack)
+    if (player && this.isAdjacentTo(player.pos) && Math.random() < 0.5) {
+      ctx.combat.attack(this, player);
     }
   }
 }

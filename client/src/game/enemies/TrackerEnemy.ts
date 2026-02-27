@@ -15,12 +15,15 @@ export class TrackerEnemy extends Enemy {
     const player = this.findNearest("player", ctx);
     if (!player) return;
 
+    // Move first (skip if already adjacent)
     for (let i = 0; i < this.speed; i++) {
-      if (this.isAdjacentTo(player.pos)) {
-        ctx.combat.attack(this, player);
-        return;
-      }
+      if (this.isAdjacentTo(player.pos)) break;
       this.moveToward(player.pos, ctx, "slide");
+    }
+
+    // Then attack if adjacent (same rule as player: move then attack)
+    if (this.isAdjacentTo(player.pos)) {
+      ctx.combat.attack(this, player);
     }
   }
 }

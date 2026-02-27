@@ -18,6 +18,7 @@ export interface LightSource {
   pos: GridPosition;
   radius: number;
   color: number;
+  intensity?: number; // 0–1, defaults to 1
 }
 
 export interface RoomData {

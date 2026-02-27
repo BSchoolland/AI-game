@@ -435,7 +435,7 @@ export function generateRoom(config: MapGenConfig): RoomData {
   // Collect sprite-less light sources
   const lights: LightSource[] = [];
   if (doorPos) {
-    lights.push({ pos: { ...doorPos }, radius: 2, color: 0xffcc66 });
+    lights.push({ pos: { ...doorPos }, radius: 2, color: 0xffcc66, intensity: 0.2 });
   }
 
   return {
