@@ -64,7 +64,12 @@ export class TurnManager {
 
   private runEnemiesAndAdvance(): void {
     const ctx: TurnContext = { room: this.room, entities: this.allEntities };
-    for (const enemy of this.enemies) {
+    const sorted = [...this.enemies].sort((a, b) => {
+      const da = Math.abs(a.pos.x - this.player.pos.x) + Math.abs(a.pos.y - this.player.pos.y);
+      const db = Math.abs(b.pos.x - this.player.pos.x) + Math.abs(b.pos.y - this.player.pos.y);
+      return da - db;
+    });
+    for (const enemy of sorted) {
       enemy.decideTurn(ctx);
     }
 

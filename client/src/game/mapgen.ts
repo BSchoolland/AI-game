@@ -218,17 +218,7 @@ export function generateRoom(config: MapGenConfig): RoomData {
     }
   }
 
-  // 5. Collect all reachable floor tiles (includes breached regions)
-  const allReachable: GridPosition[] = [];
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
-      if (tiles[y][x] === TileType.Floor && reachable.has(`${x},${y}`)) {
-        allReachable.push({ x, y });
-      }
-    }
-  }
-
-  // 6. Spawn player — BFS from left-center until first reachable floor
+  // 5. Spawn player — BFS from left-center until first floor tile
   const startX = 1;
   const startY = Math.floor(height / 2);
   const spawnBfs: GridPosition[] = [{ x: startX, y: startY }];
@@ -237,7 +227,7 @@ export function generateRoom(config: MapGenConfig): RoomData {
 
   while (spawnBfs.length > 0) {
     const pos = spawnBfs.shift()!;
-    if (tiles[pos.y]?.[pos.x] === TileType.Floor && reachable.has(`${pos.x},${pos.y}`)) {
+    if (tiles[pos.y]?.[pos.x] === TileType.Floor) {
       playerSpawn.x = pos.x;
       playerSpawn.y = pos.y;
       foundSpawn = true;
@@ -256,22 +246,65 @@ export function generateRoom(config: MapGenConfig): RoomData {
 
   // Fallback (shouldn't happen)
   if (!foundSpawn) {
-    const fallback = allReachable[0];
+    const fallback = largestRegion[0];
     playerSpawn.x = fallback.x;
     playerSpawn.y = fallback.y;
   }
 
-  // 7. Place enemy spawns — reachable tiles with min distance from player
+  // 7. Final flood-fill from player spawn to verify true connectivity,
+  //    then fill anything unreachable
+  const finalReachable = new Set<string>();
+  const finalQueue: GridPosition[] = [playerSpawn];
+  finalReachable.add(`${playerSpawn.x},${playerSpawn.y}`);
+
+  while (finalQueue.length > 0) {
+    const pos = finalQueue.shift()!;
+    for (const d of CARDINAL_DELTAS) {
+      const nx = pos.x + d.x;
+      const ny = pos.y + d.y;
+      const key = `${nx},${ny}`;
+      if (finalReachable.has(key)) continue;
+      if (nx < 1 || nx >= width - 1 || ny < 1 || ny >= height - 1) continue;
+      if (tiles[ny][nx] !== TileType.Floor) continue;
+      finalReachable.add(key);
+      finalQueue.push({ x: nx, y: ny });
+    }
+  }
+
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      if (tiles[y][x] === TileType.Floor && !finalReachable.has(`${x},${y}`)) {
+        tiles[y][x] = TileType.Wall;
+      }
+    }
+  }
+
+  // 8. Place enemy spawns — reachable tiles with min distance from player
+  const allReachable: GridPosition[] = [];
+  for (const key of finalReachable) {
+    const [x, y] = key.split(",").map(Number);
+    allReachable.push({ x, y });
+  }
+
   const manhattan = (a: GridPosition, b: GridPosition) =>
     Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
-  const candidates = allReachable.filter(
-    (p) => !(p.x === playerSpawn.x && p.y === playerSpawn.y) &&
-           manhattan(p, playerSpawn) >= minEnemyDistance,
+  const nonPlayer = allReachable.filter(
+    (p) => !(p.x === playerSpawn.x && p.y === playerSpawn.y),
   );
 
+  // Try with desired min distance, then relax if not enough spawns
+  let candidates = nonPlayer.filter((p) => manhattan(p, playerSpawn) >= minEnemyDistance);
   shuffle(candidates, rng);
-  const enemySpawns = candidates.slice(0, enemyCount);
+
+  let enemySpawns = candidates.slice(0, enemyCount);
+  if (enemySpawns.length < enemyCount) {
+    // Not enough — pick the farthest available tiles instead
+    const remaining = nonPlayer
+      .filter((p) => !enemySpawns.some((s) => s.x === p.x && s.y === p.y))
+      .sort((a, b) => manhattan(b, playerSpawn) - manhattan(a, playerSpawn));
+    enemySpawns = [...enemySpawns, ...remaining.slice(0, enemyCount - enemySpawns.length)];
+  }
 
   return {
     width,
