@@ -1,0 +1,22 @@
+{
+  "name": "ai-dungeon-roguelike",
+  "private": true,
+  "type": "module",
+  "workspaces": ["client", "server", "shared"],
+  "scripts": {
+    "dev": "concurrently -n client,server -c blue,green \"bun run --filter client dev\" \"bun run --filter server dev\"",
+    "dev:client": "bun run --filter client dev",
+    "dev:server": "bun run --filter server dev",
+    "verify": "bun run --filter '*' typecheck && eslint --quiet .",
+    "typecheck": "bun run --filter '*' typecheck",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "concurrently": "^9.1.2",
+    "eslint": "^10.0.2",
+    "globals": "^17.3.0",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.56.1"
+  }
+}
