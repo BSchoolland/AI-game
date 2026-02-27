@@ -6,7 +6,7 @@ import type { TurnManager } from "./TurnManager.js";
 import type { AttackResult, DefenseType } from "./CombatSystem.js";
 import type { Roll2d6Result } from "./dice.js";
 import { getTileTexture } from "./SpriteSheet.js";
-import type { EntityId, GridPosition, LanternData } from "shared";
+import type { EntityId, GridPosition, LanternData, LightSource } from "shared";
 
 import { TILE_SIZE } from "./constants.js";
 
@@ -112,6 +112,9 @@ export class Renderer {
   /** Static light sources from the room. */
   private lanterns: LanternData[] = [];
 
+  /** Sprite-less light sources from the room. */
+  private lights: LightSource[] = [];
+
   /** Health bar texts keyed by entity ID. */
   private healthTexts = new Map<EntityId, Text>();
 
@@ -200,6 +203,7 @@ export class Renderer {
     this.worldWidth = room.width * TILE_SIZE;
     this.worldHeight = room.height * TILE_SIZE;
     this.lanterns = room.data.lanterns;
+    this.lights = room.data.lights;
 
     this.tileLayer.removeChildren();
     for (let y = 0; y < room.height; y++) {
@@ -787,6 +791,20 @@ export class Renderer {
       this.lightContainer.addChild(sprite);
     }
 
+    // Add sprite-less light sources
+    for (const light of this.lights) {
+      const radiusPx = light.radius * TILE_SIZE;
+      const texture = createLightTexture(radiusPx, light.color);
+      const sprite = new Sprite(texture);
+      sprite.blendMode = "add";
+      sprite.anchor.set(0.5);
+      sprite.position.set(
+        light.pos.x * TILE_SIZE + TILE_SIZE / 2,
+        light.pos.y * TILE_SIZE + TILE_SIZE / 2,
+      );
+      this.lightContainer.addChild(sprite);
+    }
+
     // Render light container into the texture
     this.app.renderer.render({
       container: this.lightContainer,
@@ -1001,14 +1019,14 @@ export class Renderer {
     die2Text.position.set(cx + gap / 2 + diceSize / 2, cy);
     container.addChild(die2Text);
 
-    // Result text (hidden until resolved)
-    const resultText = new Text({
-      text: "",
-      style: { fill: 0xffffff, fontSize: 13, fontFamily: "monospace", fontWeight: "bold" },
+    // Target hint — visible throughout the entire animation
+    const targetText = new Text({
+      text: `roll ${target} or less!`,
+      style: { fill: 0xaaaaaa, fontSize: 11, fontFamily: "monospace" },
     });
-    resultText.anchor.set(0.5);
-    resultText.position.set(cx, cy + 36);
-    container.addChild(resultText);
+    targetText.anchor.set(0.5);
+    targetText.position.set(cx, cy + 34);
+    container.addChild(targetText);
 
     // HIT/MISS indicator (hidden until resolved)
     const hitMissText = new Text({
@@ -1016,16 +1034,57 @@ export class Renderer {
       style: { fill: 0xffffff, fontSize: 16, fontFamily: "monospace", fontWeight: "bold" },
     });
     hitMissText.anchor.set(0.5);
-    hitMissText.position.set(cx, cy + 54);
+    hitMissText.position.set(cx, cy + 52);
     container.addChild(hitMissText);
 
-    const TUMBLE_DURATION = 0.4;
-    const HOLD_DURATION = 0.8;
-    const FADE_DURATION = 0.3;
+    const TUMBLE_DURATION = 1.0;
+    const HOLD_DURATION = 2.0;
+    const FADE_DURATION = 0.6;
     let landed = false;
+    let skipped = false;
 
     return new Promise<void>((resolve) => {
       let elapsed = 0;
+
+      const finish = () => {
+        this.app.ticker.remove(onTick);
+        this.overlayLayer.removeChild(container);
+        document.removeEventListener("keydown", onSkip);
+        resolve();
+      };
+
+      const land = () => {
+        if (landed) return;
+        landed = true;
+        die1Text.text = String(roll.die1);
+        die2Text.text = String(roll.die2);
+
+        const borderColor = success ? 0x44ff44 : 0xff4444;
+        drawDiceBg(die1Bg, cx - gap / 2 - diceSize, borderColor);
+        drawDiceBg(die2Bg, cx + gap / 2, borderColor);
+
+        hitMissText.text = success ? "HIT" : "MISS";
+        hitMissText.style.fill = success ? 0x44ff44 : 0xff4444;
+      };
+
+      const onSkip = (e: KeyboardEvent) => {
+        if (e.key !== " ") return;
+        e.preventDefault();
+        if (!landed) {
+          // Skip tumble — land immediately, then short hold
+          land();
+          elapsed = TUMBLE_DURATION;
+          skipped = true;
+        } else if (!skipped) {
+          // Skip hold — jump to fade
+          elapsed = TUMBLE_DURATION + HOLD_DURATION;
+          skipped = true;
+        } else {
+          // Already skipping — finish immediately
+          finish();
+        }
+      };
+      document.addEventListener("keydown", onSkip);
 
       const onTick = (ticker: Ticker) => {
         elapsed += ticker.deltaMS / 1000;
@@ -1035,18 +1094,7 @@ export class Renderer {
           die1Text.text = String(Math.floor(Math.random() * 6) + 1);
           die2Text.text = String(Math.floor(Math.random() * 6) + 1);
         } else if (!landed) {
-          // Land on actual values
-          landed = true;
-          die1Text.text = String(roll.die1);
-          die2Text.text = String(roll.die2);
-          resultText.text = `${roll.total} ≤ ${target}`;
-
-          const borderColor = success ? 0x44ff44 : 0xff4444;
-          drawDiceBg(die1Bg, cx - gap / 2 - diceSize, borderColor);
-          drawDiceBg(die2Bg, cx + gap / 2, borderColor);
-
-          hitMissText.text = success ? "HIT" : "MISS";
-          hitMissText.style.fill = success ? 0x44ff44 : 0xff4444;
+          land();
         } else if (elapsed < TUMBLE_DURATION + HOLD_DURATION) {
           // Hold — just wait
         } else if (elapsed < TUMBLE_DURATION + HOLD_DURATION + FADE_DURATION) {
@@ -1054,9 +1102,7 @@ export class Renderer {
           const fadeT = (elapsed - TUMBLE_DURATION - HOLD_DURATION) / FADE_DURATION;
           container.alpha = 1 - fadeT;
         } else {
-          this.app.ticker.remove(onTick);
-          this.overlayLayer.removeChild(container);
-          resolve();
+          finish();
         }
       };
 
@@ -1198,6 +1244,17 @@ export class Renderer {
 
   /** Full redraw — call after each turn. */
   refresh(room: Room, turnManager: TurnManager): void {
+    // Force tile rebuild by clearing cache
+    this.lastRoomKey = "";
+    // Clear old entity visuals
+    this.entityLayer.removeChildren();
+    this.entityVisuals.clear();
+    this.healthTexts.clear();
+    // Clear overlays
+    this.overlayLayer.removeChildren();
+    this.combatLogContainer.removeChildren();
+    this.combatLogTexts = [];
+
     this.drawRoom(room);
     this.syncEntityPositions(turnManager.allEntities);
     this.updateLighting(turnManager.allEntities);

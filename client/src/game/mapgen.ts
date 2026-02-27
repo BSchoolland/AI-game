@@ -1,4 +1,4 @@
-import { TileType, type GridPosition, type LanternData, type RoomData } from "shared";
+import { TileType, type GridPosition, type LanternData, type LightSource, type RoomData } from "shared";
 
 export interface MapGenConfig {
   width: number;
@@ -411,11 +411,39 @@ export function generateRoom(config: MapGenConfig): RoomData {
     regularPlaced++;
   }
 
+  // 11. Place exit door on the right wall — find a floor tile adjacent to x=width-1,
+  //     then carve the border wall and place a Door tile.
+  //     Search from vertical center outward for the closest candidate.
+  let doorPos: GridPosition | null = null;
+  const midY = Math.floor(height / 2);
+  for (let dy = 0; dy < height; dy++) {
+    for (const sign of [0, 1, -1]) {
+      const y = midY + sign * dy;
+      if (y < 1 || y >= height - 1) continue;
+      // Check if the tile just inside the right border is floor (reachable)
+      if (tiles[y][width - 2] === TileType.Floor && finalReachable.has(`${width - 2},${y}`)) {
+        // Place the door on the right border wall
+        tiles[y][width - 1] = TileType.Door;
+        doorPos = { x: width - 1, y };
+        break;
+        break;
+      }
+    }
+    if (doorPos) break;
+  }
+
+  // Collect sprite-less light sources
+  const lights: LightSource[] = [];
+  if (doorPos) {
+    lights.push({ pos: { ...doorPos }, radius: 2, color: 0xffcc66 });
+  }
+
   return {
     width,
     height,
     tiles,
     spawns: [playerSpawn, ...enemySpawns],
     lanterns,
+    lights,
   };
 }

@@ -23,7 +23,8 @@ export class Room {
   }
 
   isWalkable(pos: GridPosition): boolean {
-    return this.getTile(pos) === TileType.Floor;
+    const tile = this.getTile(pos);
+    return tile === TileType.Floor || tile === TileType.Door;
   }
 
   /** Light the lantern at `pos` if one exists and is unlit. Returns true if a lantern was lit. */
@@ -95,5 +96,5 @@ export function createTestRoom(): Room {
   const W = map[0].length;
   const H = map.length;
 
-  return new Room({ width: W, height: H, tiles, spawns, lanterns: [] });
+  return new Room({ width: W, height: H, tiles, spawns, lanterns: [], lights: [] });
 }

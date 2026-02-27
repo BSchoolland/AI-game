@@ -3,6 +3,7 @@ import type { GridPosition } from "./grid.js";
 export enum TileType {
   Floor = 0,
   Wall = 1,
+  Door = 2,
 }
 
 export interface LanternData {
@@ -12,10 +13,18 @@ export interface LanternData {
   lit: boolean;
 }
 
+/** A pure light source with no visual sprite. */
+export interface LightSource {
+  pos: GridPosition;
+  radius: number;
+  color: number;
+}
+
 export interface RoomData {
   width: number;
   height: number;
   tiles: TileType[][];
   spawns: GridPosition[];
   lanterns: LanternData[];
+  lights: LightSource[];
 }

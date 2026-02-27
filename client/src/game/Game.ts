@@ -1,5 +1,5 @@
 import type { Application } from "pixi.js";
-import { Direction, directionToDelta, type GridPosition } from "shared";
+import { Direction, TileType, directionToDelta, type GridPosition } from "shared";
 import { Player, type Enemy, type Entity } from "./Entity.js";
 import { TrackerEnemy } from "./enemies/TrackerEnemy.js";
 import type { InputProvider } from "./InputManager.js";
@@ -17,6 +17,7 @@ const MAX_MOVE_STEPS = 3;
 type GameMode = "move" | "attack";
 
 export class Game {
+  private app: Application;
   private renderer: Renderer;
   private turnManager: TurnManager;
   private input: InputProvider;
@@ -25,16 +26,19 @@ export class Game {
   private gameMode: GameMode = "move";
   private attackTarget: Enemy | null = null;
   private gameOver = false;
+  private level = 1;
 
   /** True when waiting for the player to pick a follow-up attack target after moving. */
   private awaitingFollowUp = false;
 
   private constructor(
+    app: Application,
     renderer: Renderer,
     turnManager: TurnManager,
     input: InputProvider,
     cursorPos: GridPosition,
   ) {
+    this.app = app;
     this.renderer = renderer;
     this.turnManager = turnManager;
     this.input = input;
@@ -56,7 +60,7 @@ export class Game {
     const renderer = new Renderer(app);
     const input = inputProvider ?? new KeyboardInputProvider();
 
-    const game = new Game(renderer, turnManager, input, { ...player.pos });
+    const game = new Game(app, renderer, turnManager, input, { ...player.pos });
 
     turnManager.onPlayerDeath = () => {
       game.gameOver = true;
@@ -324,6 +328,12 @@ export class Game {
     player.path.push({ pos: { ...player.pos }, style: "slide" });
     this.renderer.syncEntityPositions(this.turnManager.allEntities);
 
+    // Check if player reached the exit door
+    if (room.getTile(player.pos) === TileType.Door) {
+      this.nextLevel();
+      return;
+    }
+
     // Check for follow-up attack opportunity after moving
     const adjacentEnemies = this.getAdjacentEnemies();
     if (!isWait && adjacentEnemies.length > 0) {
@@ -378,6 +388,37 @@ export class Game {
     this.plannedPath = [];
     this.gameMode = "move";
     this.attackTarget = null;
+    this.drawPreview();
+    this.input.enable();
+  }
+
+  /** Transition to the next level. */
+  private nextLevel(): void {
+    this.level++;
+    const roomData = generateRoom({
+      ...MAP_PRESETS.caves,
+      seed: Date.now(),
+    });
+    const room = new Room(roomData);
+    const spawns = room.data.spawns;
+
+    const player = new Player(spawns[0]);
+    const enemies = spawns.slice(1).map((pos) => new TrackerEnemy(pos));
+
+    this.turnManager = new TurnManager(room, player, enemies);
+    this.turnManager.onPlayerDeath = () => {
+      this.gameOver = true;
+      this.input.disable();
+      this.renderer.showGameOver();
+    };
+
+    this.cursorPos = { ...player.pos };
+    this.plannedPath = [];
+    this.gameMode = "move";
+    this.attackTarget = null;
+    this.awaitingFollowUp = false;
+
+    this.renderer.refresh(room, this.turnManager);
     this.drawPreview();
     this.input.enable();
   }
