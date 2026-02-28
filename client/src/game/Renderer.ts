@@ -130,6 +130,9 @@ export class Renderer {
   private defenseChoiceContainer: Container;
   private defenseChoiceResolver: ((choice: DefenseType) => void) | null = null;
 
+  /** Persistent UI layer — not cleared by refresh(). For inventory, etc. */
+  private persistentUILayer: Container;
+
   constructor(app: Application) {
     this.app = app;
 
@@ -177,6 +180,9 @@ export class Renderer {
 
     this.defenseChoiceContainer = new Container();
     this.worldContainer.addChild(this.defenseChoiceContainer);
+
+    this.persistentUILayer = new Container();
+    this.worldContainer.addChild(this.persistentUILayer);
 
     this.app.renderer.on("resize", () => this.rescale());
   }
@@ -716,10 +722,66 @@ export class Renderer {
     this.cursorLayer.clear();
   }
 
+  /** Flash the cursor red and shake it to indicate an invalid action. */
+  async shakeRejectCursor(pos: GridPosition): Promise<void> {
+    this.cursorLayer.clear();
+    const px = pos.x * TILE_SIZE;
+    const py = pos.y * TILE_SIZE;
+
+    // Draw red cursor
+    this.cursorLayer
+      .rect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4)
+      .fill({ color: 0xff3333, alpha: 0.25 });
+    this.cursorLayer
+      .rect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4)
+      .stroke({ width: 2, color: 0xff3333, alpha: 0.9 });
+
+    // Shake animation: quick horizontal oscillation
+    const duration = 300;
+    const shakes = 4;
+    const amplitude = 3;
+    const baseX = this.cursorLayer.x;
+
+    await new Promise<void>((resolve) => {
+      const start = performance.now();
+      const tick = () => {
+        const elapsed = performance.now() - start;
+        const t = Math.min(elapsed / duration, 1);
+        const decay = 1 - t;
+        this.cursorLayer.x = baseX + Math.sin(t * shakes * Math.PI * 2) * amplitude * decay;
+        if (t < 1) {
+          requestAnimationFrame(tick);
+        } else {
+          this.cursorLayer.x = baseX;
+          resolve();
+        }
+      };
+      requestAnimationFrame(tick);
+    });
+
+    // Restore normal cursor
+    this.cursorLayer.clear();
+  }
+
   updateHud(turnManager: TurnManager): void {
     this.turnText.text = `Turn: ${turnManager.turn}`;
-    const p = turnManager.player.stats;
-    this.hpText.text = `HP: ${p.hp}/${p.maxHp}`;
+    const player = turnManager.player;
+    const p = player.stats;
+    const inv = player.inventory;
+    const weapon = inv.equipped.weapon?.name ?? "Unarmed";
+    const armor = inv.equipped.armor?.name ?? "None";
+    const defense = inv.equipped.shield ? `Shield` : `Dodge`;
+    this.hpText.text = `HP: ${p.hp}/${p.maxHp}  ${weapon} | ${armor} | ${defense}`;
+  }
+
+  /** Add a persistent UI child (survives refresh). For inventory overlay, etc. */
+  addOverlayChild(child: Container): void {
+    this.persistentUILayer.addChild(child);
+  }
+
+  /** Get the current world pixel dimensions. */
+  getWorldSize(): { width: number; height: number } {
+    return { width: this.worldWidth, height: this.worldHeight };
   }
 
   /** Rebuild the light map render texture and redraw all light sources. */

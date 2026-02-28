@@ -82,9 +82,14 @@ export class TurnManager {
     return this.combat.turnEvents.slice(eventsBefore);
   }
 
+  /** Remove dead enemies immediately (e.g. after player attack, before enemy turns). */
+  removeDeadEnemies(): void {
+    this.enemies = this.combat.removeDeadEnemies(this.enemies);
+  }
+
   /** Post-enemy cleanup: remove dead, advance turn counter, fire callbacks + death check. */
   endTurn(): void {
-    this.enemies = this.combat.removeDeadEnemies(this.enemies);
+    this.removeDeadEnemies();
 
     this.turnNumber++;
     for (const cb of this.listeners) {

@@ -9,6 +9,7 @@ import {
 import type { Room } from "./Room.js";
 import type { TurnContext } from "./TurnContext.js";
 import { findPath } from "./pathfinding.js";
+import { Inventory, createStartingInventory } from "./Inventory.js";
 
 export type MoveStyle = "slide" | "blink" | "leap" | "dash";
 
@@ -186,10 +187,25 @@ export class Entity {
 }
 
 export class Player extends Entity {
-  constructor(pos: GridPosition) {
-    super("player", pos, { hp: 10, maxHp: 10, name: "Player", accuracy: 9, damage: 4, blockAccuracy: 8, blockStrength: 3 }, 0xe94560);
+  readonly inventory: Inventory;
+
+  constructor(pos: GridPosition, inventory?: Inventory) {
+    const inv = inventory ?? createStartingInventory();
+    const computed = inv.getComputedStats();
+    super("player", pos, computed, 0xe94560);
+    this.inventory = inv;
+    // Start at full HP
+    this.stats.hp = this.stats.maxHp;
     this.lightRadius = 6;
     this.lightColor = 0xffeedd;
+  }
+
+  /** Recompute stats from inventory. Call after equip/unequip. Preserves current HP (clamped to new maxHp). */
+  recomputeStats(): void {
+    const currentHp = this.stats.hp;
+    const computed = this.inventory.getComputedStats();
+    this.stats = computed;
+    this.stats.hp = Math.min(currentHp, this.stats.maxHp);
   }
 }
 

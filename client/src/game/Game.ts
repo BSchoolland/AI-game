@@ -6,6 +6,7 @@ import { TrackerEnemy } from "./enemies/TrackerEnemy.js";
 import { WispEnemy } from "./enemies/WispEnemy.js";
 import type { InputProvider } from "./InputManager.js";
 import { KeyboardInputProvider } from "./InputManager.js";
+import { InventoryUI } from "./InventoryUI.js";
 import { Renderer } from "./Renderer.js";
 import { generateRoom } from "./mapgen.js";
 import { MAP_PRESETS } from "./mapPresets.js";
@@ -13,8 +14,6 @@ import { Room } from "./Room.js";
 import { TurnManager } from "./TurnManager.js";
 import { findFullPath } from "./pathfinding.js";
 import type { AttackResult } from "./CombatSystem.js";
-
-const MAX_MOVE_STEPS = 3;
 
 type GameMode = "move" | "attack";
 
@@ -33,18 +32,22 @@ export class Game {
   /** True when waiting for the player to pick a follow-up attack target after moving. */
   private awaitingFollowUp = false;
 
+  private inventoryUI: InventoryUI;
+
   private constructor(
     app: Application,
     renderer: Renderer,
     turnManager: TurnManager,
     input: InputProvider,
     cursorPos: GridPosition,
+    inventoryUI: InventoryUI,
   ) {
     this.app = app;
     this.renderer = renderer;
     this.turnManager = turnManager;
     this.input = input;
     this.cursorPos = cursorPos;
+    this.inventoryUI = inventoryUI;
   }
 
   static create(app: Application, inputProvider?: InputProvider): Game {
@@ -64,7 +67,20 @@ export class Game {
     const renderer = new Renderer(app);
     const input = inputProvider ?? new KeyboardInputProvider();
 
-    const game = new Game(app, renderer, turnManager, input, { ...player.pos });
+    const inventoryUI = new InventoryUI(
+      player,
+      () => {
+        renderer.updateHud(turnManager);
+        renderer.updateHealthDisplays(turnManager.allEntities);
+      },
+      () => {}, // placeholder — replaced after game is constructed
+    );
+    renderer.addOverlayChild(inventoryUI.container);
+
+    const game = new Game(app, renderer, turnManager, input, { ...player.pos }, inventoryUI);
+
+    // Wire gear-change callback: consumes the player's turn
+    inventoryUI.onGearChange = () => game.handleGearChangeTurn();
 
     turnManager.onPlayerDeath = () => {
       game.gameOver = true;
@@ -75,8 +91,15 @@ export class Game {
     // Wire input
     input.onAction(async (action) => {
       if (game.gameOver) return;
+      if (action === "inventory") {
+        game.handleInventoryToggle();
+        return;
+      }
+      if (game.inventoryUI.isOpen) return; // block game input while inventory is open
       if (action === "confirm") {
         await game.handleConfirm();
+      } else if (action === "skip") {
+        await game.handleSkipTurn();
       } else {
         game.handleDirection(action);
       }
@@ -159,8 +182,8 @@ export class Game {
     await this.renderer.animateLungeOut(enemy.id, attack.targetPos);
 
     // Resolve defense
-    const hasBlock = player.stats.blockAccuracy != null && player.stats.blockAccuracy > 0;
-    if (hasBlock) {
+    const defenseOptions = this.turnManager.combat.getDefenseOptions(player);
+    if (defenseOptions.includes("block")) {
       // Show block button — spacebar/click to confirm
       await this.renderer.showActionButton(`Block ${enemy.stats.name}`);
 
@@ -170,6 +193,14 @@ export class Game {
       // Show defense dice animation
       const def = attack.defense;
       await this.renderer.animateDiceRoll(def.roll!, "Block", def.accuracy!, def.success, "BLOCKED", "FAILED");
+    } else if (defenseOptions.includes("dodge")) {
+      // Show dodge button
+      await this.renderer.showActionButton(`Dodge ${enemy.stats.name}`);
+
+      this.turnManager.combat.resolveDefense(attack, "dodge", player);
+
+      const def = attack.defense;
+      await this.renderer.animateDiceRoll(def.roll!, "Dodge", def.accuracy!, def.success, "DODGED", "FAILED");
     } else {
       // No defense options — apply raw damage
       this.turnManager.combat.resolveNoDefense(attack, player);
@@ -237,7 +268,8 @@ export class Game {
       this.turnManager.allEntities,
       1,
     );
-    if (!path || path.length > MAX_MOVE_STEPS + 1) return;
+    const maxMoveSteps = this.turnManager.player.inventory.getMaxMoveSteps();
+    if (!path || path.length > maxMoveSteps + 1) return;
 
     this.cursorPos = newCursor;
     this.plannedPath = path;
@@ -254,6 +286,16 @@ export class Game {
     const player = this.turnManager.player;
     const room = this.turnManager.room;
 
+    // Reject confirm when cursor is on the player with no move — use skip key instead
+    const isStanding = this.cursorPos.x === player.pos.x && this.cursorPos.y === player.pos.y;
+    if (this.gameMode !== "attack" && isStanding) {
+      this.input.disable();
+      await this.renderer.shakeRejectCursor(this.cursorPos);
+      this.drawPreview();
+      this.input.enable();
+      return;
+    }
+
     this.input.disable();
     this.renderer.clearPreview();
 
@@ -262,6 +304,7 @@ export class Game {
     if (this.gameMode === "attack" && this.attackTarget) {
       // Direct attack from standing position
       await this.playerAttackFlow(this.attackTarget);
+      this.removeDeadEnemiesAndSync();
       // Enemy turns
       await this.runAndAnimateEnemyTurns();
       this.turnManager.endTurn();
@@ -269,11 +312,7 @@ export class Game {
       return;
     }
 
-    // Move or wait
-    const isWait = this.cursorPos.x === player.pos.x && this.cursorPos.y === player.pos.y;
-    if (!isWait) {
-      this.turnManager.movePlayer(this.plannedPath);
-    }
+    this.turnManager.movePlayer(this.plannedPath);
 
     // Animate player movement
     this.renderer.drawRoom(room);
@@ -299,7 +338,7 @@ export class Game {
 
     // Check for follow-up attack opportunity after moving
     const adjacentEnemies = this.getAdjacentEnemies();
-    if (!isWait && adjacentEnemies.length > 0) {
+    if (adjacentEnemies.length > 0) {
       this.renderer.updateHealthDisplays(this.turnManager.allEntities);
 
       // Enter follow-up attack mode
@@ -326,12 +365,65 @@ export class Game {
     // Player attacks if targeting an enemy, otherwise skips
     if (this.gameMode === "attack" && this.attackTarget) {
       await this.playerAttackFlow(this.attackTarget);
+      this.removeDeadEnemiesAndSync();
     }
 
     // Enemy turns
     await this.runAndAnimateEnemyTurns();
     this.turnManager.endTurn();
     this.finishTurnCleanup();
+  }
+
+  /** Skip the player's turn entirely (dedicated key, e.g. period). */
+  private async handleSkipTurn(): Promise<void> {
+    if (this.awaitingFollowUp) {
+      // In follow-up mode, skip means decline the follow-up attack
+      this.awaitingFollowUp = false;
+      this.input.disable();
+      this.renderer.clearPreview();
+
+      await this.runAndAnimateEnemyTurns();
+      this.turnManager.endTurn();
+      this.finishTurnCleanup();
+      return;
+    }
+
+    this.input.disable();
+    this.renderer.clearPreview();
+    this.turnManager.beginTurn();
+
+    // No movement, no attack — just pass
+    await this.runAndAnimateEnemyTurns();
+    this.turnManager.endTurn();
+    this.finishTurnCleanup();
+  }
+
+  /** Gear was changed in inventory — this consumes the player's turn. */
+  private async handleGearChangeTurn(): Promise<void> {
+    this.input.disable();
+    this.renderer.updateHud(this.turnManager);
+    this.renderer.updateHealthDisplays(this.turnManager.allEntities);
+
+    this.turnManager.beginTurn();
+    await this.runAndAnimateEnemyTurns();
+    this.turnManager.endTurn();
+    this.finishTurnCleanup();
+  }
+
+  private handleInventoryToggle(): void {
+    if (!this.inventoryUI.isOpen) {
+      // Lock gear changes if the player has already acted this turn (e.g. follow-up after moving)
+      this.inventoryUI.gearLocked = this.awaitingFollowUp;
+      const { width, height } = this.renderer.getWorldSize();
+      this.inventoryUI.centerIn(width, height);
+    }
+    this.inventoryUI.toggle();
+  }
+
+  /** Remove dead enemies from the game and clean up their visuals immediately. */
+  private removeDeadEnemiesAndSync(): void {
+    this.turnManager.removeDeadEnemies();
+    this.renderer.ensureVisuals(this.turnManager.allEntities);
   }
 
   /** Clean up after all animations are done: sync positions, update UI, re-enable input. */
@@ -355,7 +447,7 @@ export class Game {
     this.input.enable();
   }
 
-  /** Transition to the next level. */
+  /** Transition to the next level. Preserves player and inventory. */
   private nextLevel(): void {
     this.level++;
     const roomData = generateRoom({
@@ -367,7 +459,12 @@ export class Game {
     const room = new Room(roomData);
     const spawns = room.data.spawns;
 
-    const player = new Player(spawns[0]);
+    // Reuse existing player — preserve inventory. Just reposition and heal.
+    const player = this.turnManager.player;
+    player.pos = { ...spawns[0] };
+    player.stats.hp = player.stats.maxHp;
+    player.clearPath();
+
     const enemies = Game.spawnEnemies(spawns.slice(1));
 
     this.turnManager = new TurnManager(room, player, enemies);

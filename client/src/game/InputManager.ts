@@ -1,6 +1,6 @@
 import { Direction } from "shared";
 
-export type InputAction = Direction | "confirm";
+export type InputAction = Direction | "confirm" | "skip" | "inventory";
 export type ActionCallback = (action: InputAction) => void;
 
 /**
@@ -75,6 +75,11 @@ export class KeyboardInputProvider implements InputProvider {
         return Direction.Right;
       case " ":
         return "confirm";
+      case ".":
+        return "skip";
+      case "i":
+      case "I":
+        return "inventory";
       default:
         return null;
     }
