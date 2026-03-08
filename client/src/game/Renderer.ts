@@ -33,7 +33,7 @@ async function getEntityTexture(name: string): Promise<Texture | null> {
 const SPRITE_SCALE = TILE_SIZE / 16; // 16px sprites → 48px tiles
 const ANIM_DURATION = 0.45; // seconds per entity
 
-const AMBIENT_LIGHT = 0.06; // minimum brightness in unlit areas
+const DEFAULT_AMBIENT_LIGHT = 0.3; // minimum brightness in unlit areas
 
 const COLORS = {
   hudBg: 0x000000,
@@ -103,6 +103,9 @@ export class Renderer {
   /** World dimensions in pixels (set when room is drawn). */
   private worldWidth = 0;
   private worldHeight = 0;
+
+  /** Ambient light level — can be changed per map. */
+  private ambientLight = DEFAULT_AMBIENT_LIGHT;
 
   /** Persistent visuals keyed by entity ID. */
   private entityVisuals = new Map<EntityId, EntityVisual>();
@@ -784,6 +787,11 @@ export class Renderer {
     return { width: this.worldWidth, height: this.worldHeight };
   }
 
+  /** Set the ambient light level (0 = pitch black, 1 = fully lit). */
+  setAmbientLight(level: number): void {
+    this.ambientLight = level;
+  }
+
   /** Rebuild the light map render texture and redraw all light sources. */
   updateLighting(entities: Entity[]): void {
     if (this.worldWidth === 0 || this.worldHeight === 0) return;
@@ -807,7 +815,7 @@ export class Renderer {
 
     // Ambient fill — dark grey so unlit areas aren't pure black
     const ambientBg = new Graphics();
-    const amb = Math.round(AMBIENT_LIGHT * 255);
+    const amb = Math.round(this.ambientLight * 255);
     ambientBg.rect(0, 0, this.worldWidth, this.worldHeight).fill(
       (amb << 16) | (amb << 8) | amb,
     );

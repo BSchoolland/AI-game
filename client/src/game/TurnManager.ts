@@ -39,9 +39,19 @@ export class TurnManager {
   /** Phase 0: Snapshot all entity starting positions and clear turn events. */
   beginTurn(): void {
     this.combat.clearTurnEvents();
+    // Give CombatSystem room/entity context for item hooks
+    this.combat.room = this.room;
+    this.combat.entities = this.allEntities;
+
     for (const entity of this.allEntities) {
       entity.clearPath();
       entity.path.push({ pos: { ...entity.pos }, style: "slide" });
+    }
+
+    // Fire onTurnStart hooks for player items
+    const hookCtx = { owner: this.player, room: this.room, entities: this.allEntities, combat: this.combat };
+    for (const item of this.player.getEquippedItems()) {
+      item.hooks?.onTurnStart?.(hookCtx);
     }
   }
 
@@ -74,7 +84,7 @@ export class TurnManager {
 
   /** Run a single enemy's turn. Returns new attacks made during this turn. */
   runSingleEnemyTurn(enemy: Enemy): AttackResult[] {
-    if (enemy.stats.hp <= 0) return [];
+    if (enemy.hp <= 0) return [];
 
     const ctx: TurnContext = { room: this.room, entities: this.allEntities, combat: this.combat };
     const eventsBefore = this.combat.turnEvents.length;
@@ -91,12 +101,23 @@ export class TurnManager {
   endTurn(): void {
     this.removeDeadEnemies();
 
+    // Fire onTurnEnd hooks for player items
+    const hookCtx = { owner: this.player, room: this.room, entities: this.allEntities, combat: this.combat };
+    for (const item of this.player.getEquippedItems()) {
+      item.hooks?.onTurnEnd?.(hookCtx);
+    }
+
+    // Tick modifier durations on all entities
+    for (const entity of this.allEntities) {
+      entity.tickModifiers();
+    }
+
     this.turnNumber++;
     for (const cb of this.listeners) {
       cb(this.turnNumber);
     }
 
-    if (this.player.stats.hp <= 0 && this.onPlayerDeath) {
+    if (this.player.hp <= 0 && this.onPlayerDeath) {
       this.onPlayerDeath();
     }
   }

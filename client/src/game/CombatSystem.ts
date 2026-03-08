@@ -1,6 +1,8 @@
 import type { EntityId, GridPosition } from "shared";
 import type { Entity, Enemy } from "./Entity.js";
 import { roll2d6, type Roll2d6Result } from "./dice.js";
+import type { ItemEventContext } from "./Modifiers.js";
+import type { Room } from "./Room.js";
 
 export type DefenseType = "dodge" | "block";
 
@@ -34,8 +36,26 @@ export class CombatSystem {
   /** Events from the current turn only — cleared each turn for animation. */
   turnEvents: AttackResult[] = [];
 
+  /** Set by TurnManager each turn so hooks have room/entity context. */
+  room: Room | null = null;
+  entities: Entity[] = [];
+
   clearTurnEvents(): void {
     this.turnEvents = [];
+  }
+
+  /** Build an ItemEventContext for hook calls. */
+  private hookCtx(owner: Entity, target?: Entity, result?: AttackResult): ItemEventContext {
+    return { owner, target, room: this.room!, entities: this.entities, combat: this, result };
+  }
+
+  /** Fire a named hook on all equipped items of an entity. */
+  private fireHook(entity: Entity, hook: keyof import("./Modifiers.js").ItemHooks, target?: Entity, result?: AttackResult): void {
+    const ctx = this.hookCtx(entity, target, result);
+    for (const item of entity.getEquippedItems()) {
+      const fn = item.hooks?.[hook];
+      if (fn) (fn as (ctx: ItemEventContext) => void)(ctx);
+    }
   }
 
   /**
@@ -71,7 +91,7 @@ export class CombatSystem {
         } else {
           finalDamage = rawDamage;
         }
-        defender.stats.hp = Math.max(0, defender.stats.hp - finalDamage);
+        defender.hp = Math.max(0, defender.hp - finalDamage);
       }
     }
 
@@ -97,6 +117,20 @@ export class CombatSystem {
       this.recentEvents.shift();
     }
     this.turnEvents.push(event);
+
+    // Fire item hooks (only for fully resolved attacks — player defense deferred)
+    if (hit && !isPlayerDefending) {
+      this.fireHook(attacker, "onAttackHit", defender, event);
+      this.fireHook(defender, "onDefend", attacker, event);
+      if (defense.success && defense.type === "block") {
+        this.fireHook(defender, "onBlockSuccess", attacker, event);
+      }
+      if (defender.hp <= 0) {
+        this.fireHook(attacker, "onKill", defender, event);
+      }
+    } else if (!hit) {
+      this.fireHook(attacker, "onAttackMiss", defender, event);
+    }
 
     return event;
   }
@@ -124,14 +158,20 @@ export class CombatSystem {
     } else {
       result.finalDamage = result.rawDamage;
     }
-    defender.stats.hp = Math.max(0, defender.stats.hp - result.finalDamage);
+    defender.hp = Math.max(0, defender.hp - result.finalDamage);
+
+    // Fire deferred hooks now that defense is resolved
+    this.fireHook(defender, "onDefend", undefined, result);
+    if (result.defense.success && result.defense.type === "block") {
+      this.fireHook(defender, "onBlockSuccess", undefined, result);
+    }
   }
 
   /** Apply raw damage when player has no defense options. Mutates result. */
   resolveNoDefense(result: AttackResult, defender: Entity): void {
     result.defense = { type: "none", success: false, damageNegated: 0 };
     result.finalDamage = result.rawDamage;
-    defender.stats.hp = Math.max(0, defender.stats.hp - result.finalDamage);
+    defender.hp = Math.max(0, defender.hp - result.finalDamage);
   }
 
   /** Get available defense options for an entity. */
@@ -169,6 +209,6 @@ export class CombatSystem {
   }
 
   removeDeadEnemies(enemies: Enemy[]): Enemy[] {
-    return enemies.filter((e) => e.stats.hp > 0);
+    return enemies.filter((e) => e.hp > 0);
   }
 }

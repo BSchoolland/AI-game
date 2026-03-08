@@ -1,4 +1,5 @@
 import type { EntityStats } from "shared";
+import type { StatModifier, ItemHooks } from "./Modifiers.js";
 import { createSword, createDagger, createGreataxe, createShield, createLightArmor, createHeavyArmor, createHealthPotion } from "./items/index.js";
 
 export type GearSlot = "weapon" | "shield" | "armor";
@@ -9,12 +10,11 @@ export interface Item {
   type: "weapon" | "shield" | "armor" | "consumable";
   slot?: GearSlot;
   hands?: 1 | 2;
-  stats: Partial<EntityStats>;
+  modifiers: StatModifier[];
   movePenalty?: number;
-  /** For consumables: how much HP to restore. */
-  healAmount?: number;
   /** If true, using this item is a free action (doesn't consume a turn). */
   quickUse?: boolean;
+  hooks?: Partial<ItemHooks>;
 }
 
 let nextItemId = 0;
@@ -24,7 +24,7 @@ export function itemId(): string {
 
 // === Base player stats (without gear) ===
 
-const BASE_PLAYER_STATS: EntityStats = {
+export const BASE_PLAYER_STATS: EntityStats = {
   hp: 10,
   maxHp: 10,
   name: "Player",
@@ -33,7 +33,6 @@ const BASE_PLAYER_STATS: EntityStats = {
 };
 
 const BASE_MOVE_STEPS = 3;
-const DEFAULT_DODGE_RATING = 5;
 
 export class Inventory {
   equipped: { weapon: Item | null; shield: Item | null; armor: Item | null } = {
@@ -90,32 +89,9 @@ export class Inventory {
     return true;
   }
 
-  /** Compute final EntityStats from base + all equipped gear. */
-  getComputedStats(): EntityStats {
-    const stats: EntityStats = { ...BASE_PLAYER_STATS };
-
-    // Sum stats from all equipped gear
-    for (const slot of ["weapon", "shield", "armor"] as GearSlot[]) {
-      const item = this.equipped[slot];
-      if (!item) continue;
-      for (const [key, value] of Object.entries(item.stats)) {
-        if (key === "name" || key === "hp") continue;
-        if (key === "maxHp") {
-          stats.maxHp += value as number;
-        } else {
-          (stats as any)[key] = ((stats as any)[key] ?? 0) + (value as number);
-        }
-      }
-    }
-
-    // No shield → dodge with default rating
-    if (!this.equipped.shield) {
-      stats.dodgeRating = DEFAULT_DODGE_RATING;
-      stats.blockAccuracy = undefined;
-      stats.blockStrength = undefined;
-    }
-
-    return stats;
+  /** Get base player stats (before modifiers). Used by Player constructor. */
+  getBaseStats(): EntityStats {
+    return { ...BASE_PLAYER_STATS };
   }
 
   /** Max move steps (base 3, minus armor penalty). */

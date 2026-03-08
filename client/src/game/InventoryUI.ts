@@ -179,8 +179,8 @@ export class InventoryUI {
     const inv = this.player.inventory;
     if (!inv.useConsumable(item)) return;
 
-    if (item.healAmount) {
-      this.player.stats.hp = Math.min(this.player.stats.hp + item.healAmount, this.player.stats.maxHp);
+    if (item.hooks?.onUse) {
+      item.hooks.onUse({ owner: this.player, room: null!, entities: [], combat: null! });
     }
     this.onChange();
   }
@@ -276,13 +276,34 @@ export class InventoryUI {
 
   private statSummary(item: Item): string {
     const parts: string[] = [];
-    if (item.stats.accuracy) parts.push(`acc:${item.stats.accuracy}`);
-    if (item.stats.damage) parts.push(`dmg:${item.stats.damage}`);
-    if (item.stats.blockAccuracy) parts.push(`blk:${item.stats.blockAccuracy}/${item.stats.blockStrength}`);
-    if (item.stats.maxHp) parts.push(`+${item.stats.maxHp}hp`);
+
+    // Collect flat modifiers by stat for display
+    const flatBystat = new Map<string, number>();
+    for (const mod of item.modifiers) {
+      if (mod.phase === "flat") {
+        flatBystat.set(mod.stat, (flatBystat.get(mod.stat) ?? 0) + mod.value);
+      }
+    }
+
+    const acc = flatBystat.get("accuracy");
+    const dmg = flatBystat.get("damage");
+    const blkAcc = flatBystat.get("blockAccuracy");
+    const blkStr = flatBystat.get("blockStrength");
+    const hp = flatBystat.get("maxHp");
+
+    if (acc) parts.push(`acc:${acc}`);
+    if (dmg) parts.push(`dmg:${dmg}`);
+    if (blkAcc) parts.push(`blk:${blkAcc}/${blkStr ?? 0}`);
+    if (hp) parts.push(`+${hp}hp`);
     if (item.movePenalty) parts.push(`-${item.movePenalty}mv`);
     if (item.hands === 2) parts.push("2H");
-    if (item.healAmount) parts.push(`+${item.healAmount}hp`);
+
+    // Show multiply modifiers
+    for (const mod of item.modifiers) {
+      if (mod.phase === "multiply") parts.push(`×${mod.value} ${mod.stat}`);
+    }
+
+    if (item.hooks?.onUse) parts.push("Use");
     return parts.length > 0 ? `(${parts.join(", ")})` : "";
   }
 

@@ -15,6 +15,14 @@ import { TurnManager } from "./TurnManager.js";
 import { findFullPath } from "./pathfinding.js";
 import type { AttackResult } from "./CombatSystem.js";
 
+/** Roll a random ambient light level: 25% dark (0), 50% normal (0.3), 25% bright (0.5). */
+function rollAmbientLight(): number {
+  const roll = Math.random();
+  if (roll < 0.25) return 0;
+  if (roll < 0.75) return 0.3;
+  return 0.5;
+}
+
 type GameMode = "move" | "attack";
 
 export class Game {
@@ -52,9 +60,9 @@ export class Game {
 
   static create(app: Application, inputProvider?: InputProvider): Game {
     const roomData = generateRoom({
-      width: 20,
-      height: 11,
-      ...MAP_PRESETS.caves,
+      width: 40,
+      height: 22,
+      ...MAP_PRESETS.openCaves,
       seed: Date.now(),
     });
     const room = new Room(roomData);
@@ -106,6 +114,7 @@ export class Game {
     });
 
     // Initial draw
+    renderer.setAmbientLight(rollAmbientLight());
     renderer.refresh(room, turnManager);
     game.drawPreview();
 
@@ -148,7 +157,7 @@ export class Game {
     const allEntities = this.turnManager.allEntities;
 
     for (const enemy of sorted) {
-      if (enemy.stats.hp <= 0) continue;
+      if (enemy.hp <= 0) continue;
 
       // Run this enemy's game logic (sync)
       const attacks = this.turnManager.runSingleEnemyTurn(enemy);
@@ -170,7 +179,7 @@ export class Game {
         this.renderer.updateHealthDisplays(allEntities);
       }
 
-      if (this.turnManager.player.stats.hp <= 0) break;
+      if (this.turnManager.player.hp <= 0) break;
     }
   }
 
@@ -451,9 +460,9 @@ export class Game {
   private nextLevel(): void {
     this.level++;
     const roomData = generateRoom({
-      width: 15,
-      height: 10,
-      ...MAP_PRESETS.caves,
+      width: 30,
+      height: 20,
+      ...MAP_PRESETS.openCaves,
       seed: Date.now(),
     });
     const room = new Room(roomData);
@@ -462,7 +471,7 @@ export class Game {
     // Reuse existing player — preserve inventory. Just reposition and heal.
     const player = this.turnManager.player;
     player.pos = { ...spawns[0] };
-    player.stats.hp = player.stats.maxHp;
+    player.hp = player.stats.maxHp;
     player.clearPath();
 
     const enemies = Game.spawnEnemies(spawns.slice(1));
@@ -480,6 +489,7 @@ export class Game {
     this.attackTarget = null;
     this.awaitingFollowUp = false;
 
+    this.renderer.setAmbientLight(rollAmbientLight());
     this.renderer.refresh(room, this.turnManager);
     this.drawPreview();
     this.input.enable();
@@ -489,7 +499,7 @@ export class Game {
   private getAdjacentEnemies(): Enemy[] {
     const p = this.turnManager.player.pos;
     return this.turnManager.enemies.filter(
-      (e) => e.stats.hp > 0 && Math.abs(e.pos.x - p.x) + Math.abs(e.pos.y - p.y) === 1,
+      (e) => e.hp > 0 && Math.abs(e.pos.x - p.x) + Math.abs(e.pos.y - p.y) === 1,
     );
   }
 

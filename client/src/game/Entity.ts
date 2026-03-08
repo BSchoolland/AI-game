@@ -10,6 +10,8 @@ import type { Room } from "./Room.js";
 import type { TurnContext } from "./TurnContext.js";
 import { findPath } from "./pathfinding.js";
 import { Inventory, createStartingInventory } from "./Inventory.js";
+import { type StatModifier, type ModifierContext, type ItemHooks, resolveStat, tickModifiers } from "./Modifiers.js";
+import type { Item } from "./Inventory.js";
 
 export type MoveStyle = "slide" | "blink" | "leap" | "dash";
 
@@ -27,7 +29,10 @@ export class Entity {
   readonly id: EntityId;
   readonly entityType: EntityType;
   pos: GridPosition;
-  stats: EntityStats;
+  /** Base stats — the starting point before modifiers. */
+  baseStats: EntityStats;
+  /** Active modifiers from gear, buffs, debuffs, etc. */
+  modifiers: StatModifier[] = [];
   color: number;
   speed: number;
   path: PathStep[] = [];
@@ -49,9 +54,57 @@ export class Entity {
     this.id = generateId();
     this.entityType = entityType;
     this.pos = { ...pos };
-    this.stats = { ...stats };
+    this.baseStats = { ...stats };
     this.color = color;
     this.speed = speed;
+  }
+
+  /** Resolved stats: base + all active modifiers. */
+  get stats(): EntityStats {
+    const ctx: ModifierContext = { owner: this, room: null!, entities: [] };
+    return {
+      hp: this.baseStats.hp, // hp is mutable state, not derived
+      maxHp: resolveStat(this.baseStats.maxHp, this.modifiers, "maxHp", ctx),
+      name: this.baseStats.name,
+      accuracy: resolveStat(this.baseStats.accuracy, this.modifiers, "accuracy", ctx),
+      damage: resolveStat(this.baseStats.damage, this.modifiers, "damage", ctx),
+      dodgeRating: this.resolveOptionalStat("dodgeRating", ctx),
+      blockAccuracy: this.resolveOptionalStat("blockAccuracy", ctx),
+      blockStrength: this.resolveOptionalStat("blockStrength", ctx),
+    };
+  }
+
+  /** Write-through for hp mutations (damage, healing). */
+  set hp(value: number) {
+    this.baseStats.hp = value;
+  }
+
+  get hp(): number {
+    return this.baseStats.hp;
+  }
+
+  private resolveOptionalStat(stat: string, ctx: ModifierContext): number | undefined {
+    const base = (this.baseStats as unknown as Record<string, unknown>)[stat] as number | undefined;
+    const hasModifier = this.modifiers.some((m) => m.stat === stat);
+    if (base == null && !hasModifier) return undefined;
+    return resolveStat(base ?? 0, this.modifiers, stat, ctx);
+  }
+
+  addModifier(mod: StatModifier): void {
+    this.modifiers.push(mod);
+  }
+
+  removeModifiersBySource(source: string): void {
+    this.modifiers = this.modifiers.filter((m) => m.source !== source);
+  }
+
+  tickModifiers(): void {
+    this.modifiers = tickModifiers(this.modifiers);
+  }
+
+  /** Get all equipped items. Overridden by Player. */
+  getEquippedItems(): Item[] {
+    return [];
   }
 
   tryMove(dir: Direction, room: Room, entities: Entity[], style: MoveStyle = "slide"): boolean {
@@ -191,21 +244,48 @@ export class Player extends Entity {
 
   constructor(pos: GridPosition, inventory?: Inventory) {
     const inv = inventory ?? createStartingInventory();
-    const computed = inv.getComputedStats();
-    super("player", pos, computed, 0xe94560);
+    const baseStats = inv.getBaseStats();
+    super("player", pos, baseStats, 0xe94560);
     this.inventory = inv;
+    this.syncModifiersFromGear();
     // Start at full HP
-    this.stats.hp = this.stats.maxHp;
+    this.hp = this.stats.maxHp;
     this.lightRadius = 6;
     this.lightColor = 0xffeedd;
   }
 
-  /** Recompute stats from inventory. Call after equip/unequip. Preserves current HP (clamped to new maxHp). */
+  /** Rebuild modifiers from equipped gear. Call after equip/unequip. Preserves current HP (clamped to new maxHp). */
   recomputeStats(): void {
-    const currentHp = this.stats.hp;
-    const computed = this.inventory.getComputedStats();
-    this.stats = computed;
-    this.stats.hp = Math.min(currentHp, this.stats.maxHp);
+    const currentHp = this.hp;
+    this.syncModifiersFromGear();
+    this.hp = Math.min(currentHp, this.stats.maxHp);
+  }
+
+  override getEquippedItems(): Item[] {
+    const items: Item[] = [];
+    for (const slot of ["weapon", "shield", "armor"] as const) {
+      const item = this.inventory.equipped[slot];
+      if (item) items.push(item);
+    }
+    return items;
+  }
+
+  /** Replace gear modifiers with current equipped items' modifiers. */
+  private syncModifiersFromGear(): void {
+    // Keep non-gear modifiers (buffs/debuffs), remove all gear-sourced ones
+    this.modifiers = this.modifiers.filter((m) => !m.source.startsWith("gear:"));
+    // Add modifiers from all equipped gear
+    for (const slot of ["weapon", "shield", "armor"] as const) {
+      const item = this.inventory.equipped[slot];
+      if (!item) continue;
+      for (const mod of item.modifiers) {
+        this.modifiers.push({ ...mod, source: `gear:${item.name}` });
+      }
+    }
+    // No shield → default dodge
+    if (!this.inventory.equipped.shield) {
+      this.modifiers.push({ stat: "dodgeRating", phase: "flat", value: 5, source: "gear:no-shield" });
+    }
   }
 }
 
