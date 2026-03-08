@@ -66,11 +66,8 @@ export class Entity {
       hp: this.baseStats.hp, // hp is mutable state, not derived
       maxHp: resolveStat(this.baseStats.maxHp, this.modifiers, "maxHp", ctx),
       name: this.baseStats.name,
-      accuracy: resolveStat(this.baseStats.accuracy, this.modifiers, "accuracy", ctx),
       damage: resolveStat(this.baseStats.damage, this.modifiers, "damage", ctx),
-      dodgeRating: this.resolveOptionalStat("dodgeRating", ctx),
-      blockAccuracy: this.resolveOptionalStat("blockAccuracy", ctx),
-      blockStrength: this.resolveOptionalStat("blockStrength", ctx),
+      damageReduction: this.resolveOptionalStat("damageReduction", ctx),
     };
   }
 
@@ -281,10 +278,6 @@ export class Player extends Entity {
       for (const mod of item.modifiers) {
         this.modifiers.push({ ...mod, source: `gear:${item.name}` });
       }
-    }
-    // No shield → default dodge
-    if (!this.inventory.equipped.shield) {
-      this.modifiers.push({ stat: "dodgeRating", phase: "flat", value: 5, source: "gear:no-shield" });
     }
   }
 }

@@ -9,7 +9,6 @@ export function createDagger(): Item {
     slot: "weapon",
     hands: 1,
     modifiers: [
-      { stat: "accuracy", phase: "flat", value: 10, source: "Dagger" },
       { stat: "damage", phase: "flat", value: 2, source: "Dagger" },
     ],
   };

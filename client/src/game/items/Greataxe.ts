@@ -9,7 +9,6 @@ export function createGreataxe(): Item {
     slot: "weapon",
     hands: 2,
     modifiers: [
-      { stat: "accuracy", phase: "flat", value: 7, source: "Greataxe" },
       { stat: "damage", phase: "flat", value: 7, source: "Greataxe" },
     ],
   };

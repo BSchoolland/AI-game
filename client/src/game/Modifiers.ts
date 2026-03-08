@@ -77,9 +77,7 @@ export interface ItemEventContext {
 
 export interface ItemHooks {
   onAttackHit?: (ctx: ItemEventContext) => void;
-  onAttackMiss?: (ctx: ItemEventContext) => void;
   onDefend?: (ctx: ItemEventContext) => void;
-  onBlockSuccess?: (ctx: ItemEventContext) => void;
   onTurnStart?: (ctx: ItemEventContext) => void;
   onTurnEnd?: (ctx: ItemEventContext) => void;
   onUse?: (ctx: ItemEventContext) => void;

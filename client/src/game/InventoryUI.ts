@@ -285,15 +285,12 @@ export class InventoryUI {
       }
     }
 
-    const acc = flatBystat.get("accuracy");
     const dmg = flatBystat.get("damage");
-    const blkAcc = flatBystat.get("blockAccuracy");
-    const blkStr = flatBystat.get("blockStrength");
+    const dr = flatBystat.get("damageReduction");
     const hp = flatBystat.get("maxHp");
 
-    if (acc) parts.push(`acc:${acc}`);
     if (dmg) parts.push(`dmg:${dmg}`);
-    if (blkAcc) parts.push(`blk:${blkAcc}/${blkStr ?? 0}`);
+    if (dr) parts.push(`dr:${dr}`);
     if (hp) parts.push(`+${hp}hp`);
     if (item.movePenalty) parts.push(`-${item.movePenalty}mv`);
     if (item.hands === 2) parts.push("2H");

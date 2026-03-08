@@ -28,7 +28,6 @@ export const BASE_PLAYER_STATS: EntityStats = {
   hp: 10,
   maxHp: 10,
   name: "Player",
-  accuracy: 0,
   damage: 0,
 };
 

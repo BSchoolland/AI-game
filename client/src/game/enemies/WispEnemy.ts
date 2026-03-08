@@ -13,7 +13,7 @@ export class WispEnemy extends Enemy {
   private agitated = false;
 
   constructor(pos: GridPosition) {
-    super(pos, { hp: 1, maxHp: 1, name: "Wisp", accuracy: 10, damage: 2, dodgeRating: 9 }, 0x7ec8e3, 5);
+    super(pos, { hp: 1, maxHp: 1, name: "Wisp", damage: 2 }, 0x7ec8e3, 5);
     this.lightRadius = 3;
     this.lightColor = 0x4488cc;
     this.lightIntensity = 0.2;

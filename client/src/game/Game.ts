@@ -13,7 +13,6 @@ import { MAP_PRESETS } from "./mapPresets.js";
 import { Room } from "./Room.js";
 import { TurnManager } from "./TurnManager.js";
 import { findFullPath } from "./pathfinding.js";
-import type { AttackResult } from "./CombatSystem.js";
 
 /** Roll a random ambient light level: 25% dark (0), 50% normal (0.3), 25% bright (0.5). */
 function rollAmbientLight(): number {
@@ -125,24 +124,13 @@ export class Game {
   // Player Attack Visual Flow
   // ==========================================================================
 
-  /** Full player attack flow with visuals: button → dice → lunge → damage. */
+  /** Full player attack flow with visuals: lunge → damage. */
   private async playerAttackFlow(target: Entity): Promise<void> {
-    // Show "Attack [name]" button and wait for confirmation
-    await this.renderer.showActionButton(`Attack ${target.stats.name}`);
-
-    // Compute attack (sync)
+    // Compute attack (sync — deterministic, always hits)
     const result = this.turnManager.playerAttack(target);
 
-    // Dice animation
-    await this.renderer.animateDiceRoll(result.attackRoll, "Attack", result.accuracy, result.hit);
-
-    if (result.hit) {
-      // Player attacks enemy — enemy defense already auto-resolved in CombatSystem
-      await this.renderer.animateAttackLunge(this.turnManager.player, result);
-    } else {
-      // Miss popup at target position
-      this.renderer.showDamagePopup(result);
-    }
+    // Animate lunge + damage popup
+    await this.renderer.animateAttackLunge(this.turnManager.player, result);
 
     this.renderer.updateHealthDisplays(this.turnManager.allEntities);
   }
@@ -168,55 +156,12 @@ export class Game {
 
       // Handle attacks this enemy made
       for (const attack of attacks) {
-        if (attack.isPlayerDefending && attack.hit) {
-          // Interactive defense flow
-          await this.animateEnemyAttackWithDefense(enemy, attack);
-        } else {
-          // Simple lunge (miss, or attack on non-player)
-          await this.renderer.animateAttackLunge(enemy, attack);
-        }
-
+        await this.renderer.animateAttackLunge(enemy, attack);
         this.renderer.updateHealthDisplays(allEntities);
       }
 
       if (this.turnManager.player.hp <= 0) break;
     }
-  }
-
-  /** Animate an enemy attack on the player with interactive defense. */
-  private async animateEnemyAttackWithDefense(enemy: Enemy, attack: AttackResult): Promise<void> {
-    const player = this.turnManager.player;
-
-    // Lunge OUT — freeze at impact
-    await this.renderer.animateLungeOut(enemy.id, attack.targetPos);
-
-    // Resolve defense
-    const defenseOptions = this.turnManager.combat.getDefenseOptions(player);
-    if (defenseOptions.includes("block")) {
-      // Show block button — spacebar/click to confirm
-      await this.renderer.showActionButton(`Block ${enemy.stats.name}`);
-
-      // Resolve defense (sync — rolls dice, applies damage)
-      this.turnManager.combat.resolveDefense(attack, "block", player);
-
-      // Show defense dice animation
-      const def = attack.defense;
-      await this.renderer.animateDiceRoll(def.roll!, "Block", def.accuracy!, def.success, "BLOCKED", "FAILED");
-    } else if (defenseOptions.includes("dodge")) {
-      // Show dodge button
-      await this.renderer.showActionButton(`Dodge ${enemy.stats.name}`);
-
-      this.turnManager.combat.resolveDefense(attack, "dodge", player);
-
-      const def = attack.defense;
-      await this.renderer.animateDiceRoll(def.roll!, "Dodge", def.accuracy!, def.success, "DODGED", "FAILED");
-    } else {
-      // No defense options — apply raw damage
-      this.turnManager.combat.resolveNoDefense(attack, player);
-    }
-
-    // Lunge BACK + damage popup
-    await this.renderer.animateLungeBack(enemy.id, attack.attackerPos, attack);
   }
 
 

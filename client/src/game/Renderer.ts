@@ -3,8 +3,7 @@ import type { Entity } from "./Entity.js";
 import type { MoveStyle, PathStep } from "./Entity.js";
 import type { Room } from "./Room.js";
 import type { TurnManager } from "./TurnManager.js";
-import type { AttackResult, DefenseType } from "./CombatSystem.js";
-import type { Roll2d6Result } from "./dice.js";
+import type { AttackResult } from "./CombatSystem.js";
 import { getTileTexture } from "./SpriteSheet.js";
 import type { EntityId, GridPosition, LanternData, LightSource } from "shared";
 
@@ -129,9 +128,8 @@ export class Renderer {
   /** Overlay layer for popups and game over. */
   private overlayLayer: Container;
 
-  /** Defense choice UI container. */
-  private defenseChoiceContainer: Container;
-  private defenseChoiceResolver: ((choice: DefenseType) => void) | null = null;
+  /** Action button UI container. */
+  private actionButtonContainer: Container;
 
   /** Persistent UI layer — not cleared by refresh(). For inventory, etc. */
   private persistentUILayer: Container;
@@ -181,8 +179,8 @@ export class Renderer {
     this.overlayLayer = new Container();
     this.worldContainer.addChild(this.overlayLayer);
 
-    this.defenseChoiceContainer = new Container();
-    this.worldContainer.addChild(this.defenseChoiceContainer);
+    this.actionButtonContainer = new Container();
+    this.worldContainer.addChild(this.actionButtonContainer);
 
     this.persistentUILayer = new Container();
     this.worldContainer.addChild(this.persistentUILayer);
@@ -517,7 +515,7 @@ export class Renderer {
           if (!popupShown) {
             popupShown = true;
             this.showDamagePopup(result);
-            if (result.hit && result.finalDamage > 0) {
+            if (result.finalDamage > 0) {
               this.flashEntity(result.targetId, 0.2);
             }
           }
@@ -582,7 +580,7 @@ export class Renderer {
 
     // Show popup and flash at the start of the back phase
     this.showDamagePopup(result);
-    if (result.hit && result.finalDamage > 0) {
+    if (result.finalDamage > 0) {
       this.flashEntity(result.targetId, 0.2);
     }
 
@@ -773,8 +771,7 @@ export class Renderer {
     const inv = player.inventory;
     const weapon = inv.equipped.weapon?.name ?? "Unarmed";
     const armor = inv.equipped.armor?.name ?? "None";
-    const defense = inv.equipped.shield ? `Shield` : `Dodge`;
-    this.hpText.text = `HP: ${p.hp}/${p.maxHp}  ${weapon} | ${armor} | ${defense}`;
+    this.hpText.text = `HP: ${p.hp}/${p.maxHp}  ${weapon} | ${armor}`;
   }
 
   /** Add a persistent UI child (survives refresh). For inventory overlay, etc. */
@@ -907,27 +904,10 @@ export class Renderer {
     }
   }
 
-  /** Show a floating damage/miss popup at a grid position. */
+  /** Show a floating damage popup at a grid position. */
   showDamagePopup(result: AttackResult): void {
-    let text: string;
-    let color: number;
-
-    if (!result.hit) {
-      text = "MISS";
-      color = 0xffff44;
-    } else if (result.defense.success && result.defense.type === "dodge") {
-      text = "DODGED";
-      color = 0x44ddff;
-    } else if (result.defense.success && result.defense.type === "block" && result.finalDamage === 0) {
-      text = "BLOCKED";
-      color = 0x44ddff;
-    } else if (result.finalDamage > 0) {
-      text = `-${result.finalDamage}`;
-      color = 0xff6644;
-    } else {
-      text = "BLOCKED";
-      color = 0x44ddff;
-    }
+    const text = `-${result.finalDamage}`;
+    const color = 0xff6644;
 
     const popup = new Text({
       text,
@@ -1011,25 +991,8 @@ export class Renderer {
 
     for (let i = 0; i < display.length; i++) {
       const e = display[i];
-      let line: string;
-      let color: number;
-
-      const rollStr = `${e.attackRoll.total}≤${e.accuracy}`;
-      if (!e.hit) {
-        line = `${e.attackerName} → ${e.defenderName}: ${rollStr} MISS`;
-        color = 0x888888;
-      } else {
-        let defStr = "";
-        if (e.defense.type !== "none" && e.defense.roll) {
-          const dType = e.defense.type.charAt(0).toUpperCase() + e.defense.type.slice(1);
-          const dRollStr = `${e.defense.roll.total}≤${e.defense.accuracy}`;
-          defStr = e.defense.success
-            ? `, ${dType} ${dRollStr} ${e.defense.type === "dodge" ? "DODGED" : `BLOCKED(${e.defense.damageNegated})`}`
-            : `, ${dType} ${dRollStr} FAIL`;
-        }
-        line = `${e.attackerName} → ${e.defenderName}: ${rollStr} HIT${defStr} -${e.finalDamage}`;
-        color = e.finalDamage > 0 ? 0xff8866 : 0x44ddff;
-      }
+      const line = `${e.attackerName} → ${e.defenderName}: -${e.finalDamage}`;
+      const color = 0xff8866;
 
       const text = new Text({
         text: line,
@@ -1041,147 +1004,7 @@ export class Renderer {
     }
   }
 
-  /** Animate a 2d6 dice roll with tumbling, result indicator, and hold. */
-  animateDiceRoll(roll: Roll2d6Result, label: string, target: number, success: boolean, successLabel = "HIT", failLabel = "MISS"): Promise<void> {
-    const cx = this.worldWidth / 2;
-    const cy = this.worldHeight / 2 - 30;
-    const diceSize = 44;
-    const gap = 16;
-
-    const container = new Container();
-    this.overlayLayer.addChild(container);
-
-    // Semi-transparent backdrop
-    const backdrop = new Graphics();
-    backdrop.roundRect(cx - 90, cy - 55, 180, 130, 8).fill({ color: 0x000000, alpha: 0.75 });
-    container.addChild(backdrop);
-
-    // Label
-    const labelText = new Text({
-      text: label,
-      style: { fill: 0xdddddd, fontSize: 12, fontFamily: "monospace", fontWeight: "bold" },
-    });
-    labelText.anchor.set(0.5);
-    labelText.position.set(cx, cy - 40);
-    container.addChild(labelText);
-
-    // Dice backgrounds (will be redrawn with color on result)
-    const die1Bg = new Graphics();
-    const die2Bg = new Graphics();
-    const drawDiceBg = (g: Graphics, x: number, borderColor: number) => {
-      g.clear();
-      g.roundRect(x, cy - diceSize / 2, diceSize, diceSize, 6).fill(0x222222);
-      g.roundRect(x, cy - diceSize / 2, diceSize, diceSize, 6).stroke({ width: 2, color: borderColor });
-    };
-    drawDiceBg(die1Bg, cx - gap / 2 - diceSize, 0x666666);
-    drawDiceBg(die2Bg, cx + gap / 2, 0x666666);
-    container.addChild(die1Bg);
-    container.addChild(die2Bg);
-
-    // Dice value texts
-    const dieStyle = { fill: 0xffffff, fontSize: 22, fontFamily: "monospace", fontWeight: "bold" as const };
-    const die1Text = new Text({ text: "?", style: dieStyle });
-    die1Text.anchor.set(0.5);
-    die1Text.position.set(cx - gap / 2 - diceSize / 2, cy);
-    container.addChild(die1Text);
-
-    const die2Text = new Text({ text: "?", style: dieStyle });
-    die2Text.anchor.set(0.5);
-    die2Text.position.set(cx + gap / 2 + diceSize / 2, cy);
-    container.addChild(die2Text);
-
-    // Target hint — visible throughout the entire animation
-    const targetText = new Text({
-      text: `roll ${target} or less!`,
-      style: { fill: 0xaaaaaa, fontSize: 11, fontFamily: "monospace" },
-    });
-    targetText.anchor.set(0.5);
-    targetText.position.set(cx, cy + 34);
-    container.addChild(targetText);
-
-    // HIT/MISS indicator (hidden until resolved)
-    const hitMissText = new Text({
-      text: "",
-      style: { fill: 0xffffff, fontSize: 16, fontFamily: "monospace", fontWeight: "bold" },
-    });
-    hitMissText.anchor.set(0.5);
-    hitMissText.position.set(cx, cy + 52);
-    container.addChild(hitMissText);
-
-    const TUMBLE_DURATION = 1.0;
-    const HOLD_DURATION = 2.0;
-    const FADE_DURATION = 0.6;
-    let landed = false;
-    let skipped = false;
-
-    return new Promise<void>((resolve) => {
-      let elapsed = 0;
-
-      const finish = () => {
-        this.app.ticker.remove(onTick);
-        this.overlayLayer.removeChild(container);
-        document.removeEventListener("keydown", onSkip);
-        resolve();
-      };
-
-      const land = () => {
-        if (landed) return;
-        landed = true;
-        die1Text.text = String(roll.die1);
-        die2Text.text = String(roll.die2);
-
-        const borderColor = success ? 0x44ff44 : 0xff4444;
-        drawDiceBg(die1Bg, cx - gap / 2 - diceSize, borderColor);
-        drawDiceBg(die2Bg, cx + gap / 2, borderColor);
-
-        hitMissText.text = success ? successLabel : failLabel;
-        hitMissText.style.fill = success ? 0x44ff44 : 0xff4444;
-      };
-
-      const onSkip = (e: KeyboardEvent) => {
-        if (e.key !== " ") return;
-        e.preventDefault();
-        if (!landed) {
-          // Skip tumble — land immediately, then short hold
-          land();
-          elapsed = TUMBLE_DURATION;
-          skipped = true;
-        } else if (!skipped) {
-          // Skip hold — jump to fade
-          elapsed = TUMBLE_DURATION + HOLD_DURATION;
-          skipped = true;
-        } else {
-          // Already skipping — finish immediately
-          finish();
-        }
-      };
-      document.addEventListener("keydown", onSkip);
-
-      const onTick = (ticker: Ticker) => {
-        elapsed += ticker.deltaMS / 1000;
-
-        if (elapsed < TUMBLE_DURATION) {
-          // Tumble: random values
-          die1Text.text = String(Math.floor(Math.random() * 6) + 1);
-          die2Text.text = String(Math.floor(Math.random() * 6) + 1);
-        } else if (!landed) {
-          land();
-        } else if (elapsed < TUMBLE_DURATION + HOLD_DURATION) {
-          // Hold — just wait
-        } else if (elapsed < TUMBLE_DURATION + HOLD_DURATION + FADE_DURATION) {
-          // Fade out
-          const fadeT = (elapsed - TUMBLE_DURATION - HOLD_DURATION) / FADE_DURATION;
-          container.alpha = 1 - fadeT;
-        } else {
-          finish();
-        }
-      };
-
-      this.app.ticker.add(onTick);
-    });
-  }
-
-  /** Show an action button (e.g. "Attack Slime", "Block Tracker"). Resolves when clicked or spacebar/enter. */
+  /** Show an action button (e.g. "Attack Slime"). Resolves when clicked or spacebar/enter. */
   showActionButton(label: string): Promise<void> {
     const cx = this.worldWidth / 2;
     const cy = this.worldHeight / 2 + 50;
@@ -1209,14 +1032,14 @@ export class Renderer {
     btn.addChild(text);
 
     btnContainer.addChild(btn);
-    this.defenseChoiceContainer.addChild(btnContainer);
+    this.actionButtonContainer.addChild(btnContainer);
 
     return new Promise<void>((resolve) => {
       let resolved = false;
       const cleanup = () => {
         if (resolved) return;
         resolved = true;
-        this.defenseChoiceContainer.removeChild(btnContainer);
+        this.actionButtonContainer.removeChild(btnContainer);
         document.removeEventListener("keydown", onKey);
       };
 
@@ -1233,64 +1056,6 @@ export class Renderer {
         resolve();
       });
     });
-  }
-
-  /** Show defense choice buttons. Returns a promise that resolves with the player's choice. */
-  showDefenseChoice(options: DefenseType[], stats: { dodgeRating?: number; blockAccuracy?: number; blockStrength?: number }): Promise<DefenseType> {
-    this.hideDefenseChoice();
-
-    const cx = this.worldWidth / 2;
-    const cy = this.worldHeight / 2 + 50;
-    const btnWidth = 120;
-    const btnHeight = 32;
-    const gap = 12;
-    const totalWidth = options.length * btnWidth + (options.length - 1) * gap;
-    let startX = cx - totalWidth / 2;
-
-    return new Promise<DefenseType>((resolve) => {
-      this.defenseChoiceResolver = resolve;
-
-      for (const option of options) {
-        let btnLabel: string;
-        if (option === "dodge") {
-          btnLabel = `Dodge (${stats.dodgeRating}/12)`;
-        } else {
-          btnLabel = `Block (${stats.blockAccuracy}/12)`;
-        }
-
-        const btn = new Container();
-        btn.position.set(startX, cy);
-        btn.eventMode = "static";
-        btn.cursor = "pointer";
-
-        const bg = new Graphics();
-        bg.roundRect(0, 0, btnWidth, btnHeight, 4).fill({ color: 0x334455, alpha: 0.9 });
-        bg.roundRect(0, 0, btnWidth, btnHeight, 4).stroke({ width: 2, color: option === "dodge" ? 0x44ddff : 0xffaa44 });
-        btn.addChild(bg);
-
-        const text = new Text({
-          text: btnLabel,
-          style: { fill: 0xffffff, fontSize: 11, fontFamily: "monospace" },
-        });
-        text.anchor.set(0.5);
-        text.position.set(btnWidth / 2, btnHeight / 2);
-        btn.addChild(text);
-
-        btn.on("pointerdown", () => {
-          this.hideDefenseChoice();
-          resolve(option);
-        });
-
-        this.defenseChoiceContainer.addChild(btn);
-        startX += btnWidth + gap;
-      }
-    });
-  }
-
-  /** Remove defense choice buttons. */
-  hideDefenseChoice(): void {
-    this.defenseChoiceContainer.removeChildren();
-    this.defenseChoiceResolver = null;
   }
 
   /** Show game over overlay. */
