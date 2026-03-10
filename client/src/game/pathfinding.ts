@@ -11,11 +11,17 @@ export function getReachableTiles(
   maxSteps: number,
   room: Room,
   entities: Entity[],
+  mover?: Entity,
 ): GridPosition[] {
   const occupied = new Set<string>();
+  const allyOccupied = new Set<string>();
   for (const e of entities) {
     if (e.pos.x === from.x && e.pos.y === from.y) continue;
-    occupied.add(`${e.pos.x},${e.pos.y}`);
+    if (mover && e.entityType === mover.entityType) {
+      allyOccupied.add(`${e.pos.x},${e.pos.y}`);
+    } else {
+      occupied.add(`${e.pos.x},${e.pos.y}`);
+    }
   }
 
   const visited = new Map<string, number>(); // key -> distance
@@ -41,7 +47,10 @@ export function getReachableTiles(
       if (occupied.has(key)) continue;
 
       visited.set(key, dist + 1);
-      result.push({ x: nx, y: ny });
+      // Can path through allies but not stop on them
+      if (!allyOccupied.has(key)) {
+        result.push({ x: nx, y: ny });
+      }
       queue.push({ pos: { x: nx, y: ny }, dist: dist + 1 });
     }
   }
@@ -76,16 +85,19 @@ export function findPath(
   room: Room,
   entities: Entity[],
   moverSpeed?: number,
+  mover?: Entity,
 ): Direction | null {
   if (from.x === to.x && from.y === to.y) return null;
 
   // Build sets of occupied positions (excluding `from` and `to`)
   // "blocked" = hard impassable (nearby entities), "soft" = prefer to avoid (far entities)
+  // Allies are passable
   const blocked = new Set<string>();
   const soft = new Set<string>();
   for (const e of entities) {
     if ((e.pos.x === from.x && e.pos.y === from.y) ||
         (e.pos.x === to.x && e.pos.y === to.y)) continue;
+    if (mover && e.entityType === mover.entityType) continue;
     const dist = Math.abs(e.pos.x - from.x) + Math.abs(e.pos.y - from.y);
     if (moverSpeed !== undefined && dist > moverSpeed) {
       soft.add(`${e.pos.x},${e.pos.y}`);
@@ -160,6 +172,7 @@ export function findFullPath(
   room: Room,
   entities: Entity[],
   moverSpeed?: number,
+  mover?: Entity,
 ): GridPosition[] | null {
   if (from.x === to.x && from.y === to.y) return [{ ...from }];
 
@@ -168,6 +181,7 @@ export function findFullPath(
   for (const e of entities) {
     if ((e.pos.x === from.x && e.pos.y === from.y) ||
         (e.pos.x === to.x && e.pos.y === to.y)) continue;
+    if (mover && e.entityType === mover.entityType) continue;
     const dist = Math.abs(e.pos.x - from.x) + Math.abs(e.pos.y - from.y);
     if (moverSpeed !== undefined && dist > moverSpeed) {
       soft.add(`${e.pos.x},${e.pos.y}`);

@@ -109,16 +109,16 @@ export function createFighterInventory(): Inventory {
   return inv;
 }
 
-/** Wizard preset: Dagger + Light Armor, no shield (fragile, fast, 3 move steps). */
-export function createWizardInventory(): Inventory {
+/** Rogue preset: Dagger + Light Armor, no shield (fragile, fast, 3 move steps). */
+export function createRogueInventory(): Inventory {
   const inv = new Inventory();
   inv.equipped.weapon = createDagger();
   inv.equipped.armor = createLightArmor();
   return inv;
 }
 
-/** Healer preset: Sword + Shield + Light Armor (balanced, 3 move steps). */
-export function createHealerInventory(): Inventory {
+/** Sentinel preset: Sword + Shield + Light Armor (balanced, 3 move steps). */
+export function createSentinelInventory(): Inventory {
   const inv = new Inventory();
   inv.equipped.weapon = createSword();
   inv.equipped.shield = createShield();

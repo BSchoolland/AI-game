@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="96" height="96">
+  <!-- Dark hood -->
+  <path d="M3.5 8 L4.5 4 L6 2 L8 1 L10 2 L11.5 4 L12.5 8 L12 9 L4 9 Z" fill="#2a2a3a" stroke="#1a1a2a" stroke-width="0.4"/>
+  <!-- Hood inner shadow -->
+  <path d="M5 8.5 L5.5 5 L7 3.5 L9 3.5 L10.5 5 L11 8.5 Z" fill="#1a1a28" opacity="0.5"/>
+  <!-- Hood trim - blue accent -->
+  <path d="M3.5 8 L4 8.8 L12 8.8 L12.5 8" fill="#3366aa" stroke="#225588" stroke-width="0.3"/>
+  <!-- Face - shadowed -->
+  <rect x="5.5" y="6" width="5" height="4" rx="0.8" fill="#d4a878"/>
+  <!-- Eyes - sharp, alert -->
+  <ellipse cx="7" cy="7.5" rx="0.7" ry="0.6" fill="#1a1a2e"/>
+  <ellipse cx="9.5" cy="7.5" rx="0.7" ry="0.6" fill="#1a1a2e"/>
+  <!-- Eye shine - cold blue -->
+  <circle cx="7.3" cy="7.3" r="0.25" fill="#88bbff"/>
+  <circle cx="9.8" cy="7.3" r="0.25" fill="#88bbff"/>
+  <!-- Eyebrows - angled, determined -->
+  <path d="M5.8 6.5 L7.5 6.8" stroke="#6b4e2a" stroke-width="0.4" fill="none"/>
+  <path d="M9 6.8 L10.7 6.5" stroke="#6b4e2a" stroke-width="0.4" fill="none"/>
+  <!-- Smirk -->
+  <path d="M7.5 9.2 Q8.2 9.6 9 9.2" stroke="#a06840" stroke-width="0.4" fill="none"/>
+  <!-- Leather collar / tunic top -->
+  <path d="M5 10 L5.5 12 L7 13 L8 13.5 L9 13 L10.5 12 L11 10" fill="#5a3a1a" stroke="#4a2a10" stroke-width="0.3"/>
+  <!-- Belt with buckle -->
+  <rect x="5.5" y="12" width="5" height="0.8" fill="#3a2a10"/>
+  <rect x="7.5" y="11.8" width="1" height="1.2" rx="0.2" fill="#ccaa44"/>
+  <!-- Dagger strapped across chest -->
+  <line x1="6" y1="10.5" x2="10" y2="12.5" stroke="#aaaacc" stroke-width="0.5"/>
+  <path d="M5.5 10.2 L6 10.5 L6.5 10 Z" fill="#ccccdd"/>
+</svg>

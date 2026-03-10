@@ -110,9 +110,9 @@ export class Entity {
 
     if (!room.isWalkable(target)) return false;
 
-    // Check collision with other entities
+    // Check collision with non-allied entities (allies are passable)
     const blocked = entities.some(
-      (e) => e !== this && e.pos.x === target.x && e.pos.y === target.y,
+      (e) => e !== this && e.entityType !== this.entityType && e.pos.x === target.x && e.pos.y === target.y,
     );
     if (blocked) return false;
 
@@ -133,7 +133,7 @@ export class Entity {
     const target = { x: this.pos.x + delta.x, y: this.pos.y + delta.y };
     if (!ctx.room.isWalkable(target)) return false;
     return !ctx.entities.some(
-      (e) => e !== this && e.pos.x === target.x && e.pos.y === target.y,
+      (e) => e !== this && e.entityType !== this.entityType && e.pos.x === target.x && e.pos.y === target.y,
     );
   }
 
@@ -157,7 +157,7 @@ export class Entity {
 
   /** Move toward a target position using A* pathfinding. Returns direction taken, or "wait". */
   moveToward(target: GridPosition, ctx: TurnContext, style: MoveStyle = "slide"): Direction | "wait" {
-    const dir = findPath(this.pos, target, ctx.room, ctx.entities, 1);
+    const dir = findPath(this.pos, target, ctx.room, ctx.entities, 1, this);
     if (dir && this.move(dir, ctx, style)) {
       return dir;
     }

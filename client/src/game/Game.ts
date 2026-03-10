@@ -11,7 +11,7 @@ import { Room } from "./Room.js";
 import { TurnManager } from "./TurnManager.js";
 import { findFullPath, getReachableTiles } from "./pathfinding.js";
 import { ActionTracker } from "./ActionTracker.js";
-import { createFighterInventory, createWizardInventory, createHealerInventory } from "./Inventory.js";
+import { createFighterInventory, createRogueInventory, createSentinelInventory } from "./Inventory.js";
 
 /** Roll a random ambient light level: 25% dark (0), 50% normal (0.3), 25% bright (0.5). */
 function rollAmbientLight(): number {
@@ -49,8 +49,8 @@ export class Game {
 
   static create(app: Application): Game {
     const roomData = generateRoom({
-      width: 30,
-      height: 17,
+      width: 20,
+      height: 12,
       ...MAP_PRESETS.openCaves,
       seed: Date.now(),
     });
@@ -60,9 +60,9 @@ export class Game {
     // Create 3 player characters near the first spawn point
     const playerSpawns = Game.findNearbySpawns(spawns[0], 3, room, []);
     const fighter = new Player(playerSpawns[0], createFighterInventory(), "Fighter", 0xe94560);
-    const wizard = new Player(playerSpawns[Math.min(1, playerSpawns.length - 1)], createWizardInventory(), "Wizard", 0x4488ff);
-    const healer = new Player(playerSpawns[Math.min(2, playerSpawns.length - 1)], createHealerInventory(), "Healer", 0x44cc66);
-    const players = [fighter, wizard, healer];
+    const rogue = new Player(playerSpawns[Math.min(1, playerSpawns.length - 1)], createRogueInventory(), "Rogue", 0x4488ff);
+    const sentinel = new Player(playerSpawns[Math.min(2, playerSpawns.length - 1)], createSentinelInventory(), "Sentinel", 0x44cc66);
+    const players = [fighter, rogue, sentinel];
 
     const enemies = Game.spawnEnemies(spawns.slice(1));
     const turnManager = new TurnManager(room, players, enemies);
@@ -182,6 +182,7 @@ export class Game {
         actions.maxMoveSteps,
         this.turnManager.room,
         this.turnManager.allEntities,
+        player,
       );
       // Exclude the player's own tile from blue highlights
       const moveTiles = reachable.filter((t) => t.x !== player.pos.x || t.y !== player.pos.y);
@@ -213,6 +214,7 @@ export class Game {
       this.turnManager.room,
       this.turnManager.allEntities,
       1,
+      player,
     );
     if (!path) return;
 

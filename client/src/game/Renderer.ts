@@ -15,8 +15,8 @@ import type { ActionTracker } from "./ActionTracker.js";
 const ENTITY_SPRITES: Record<string, string> = {
   Player: "/sprites/player.svg",
   Fighter: "/sprites/fighter.svg",
-  Wizard: "/sprites/wizard.svg",
-  Healer: "/sprites/healer.svg",
+  Rogue: "/sprites/rogue.svg",
+  Sentinel: "/sprites/sentinel.svg",
   Slime: "/sprites/slime.svg",
   Wisp: "/sprites/wisp.svg",
   Tracker: "/sprites/tracker.svg",
