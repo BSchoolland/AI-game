@@ -439,6 +439,10 @@ export function generateRoom(config: MapGenConfig): RoomData {
     lights.push({ pos: { ...doorPos }, radius: 2, color: 0xffcc66, intensity: 0.2 });
   }
 
+  // 12. Terrain variety — replace plain Floor tiles with Grass, Dirt, or Stone
+  //     using layered value noise to create natural-looking biome patches.
+  assignTerrain(tiles, width, height, rng);
+
   return {
     width,
     height,
@@ -447,4 +451,80 @@ export function generateRoom(config: MapGenConfig): RoomData {
     lanterns,
     lights,
   };
+}
+
+// --- Terrain assignment via value noise ---
+
+/** Simple 2D value noise using seeded hash at integer lattice points + bilinear interpolation. */
+function valueNoise(x: number, y: number, freq: number, rng: () => number, seed: number): number {
+  const sx = x * freq;
+  const sy = y * freq;
+  const ix = Math.floor(sx);
+  const iy = Math.floor(sy);
+  const fx = sx - ix;
+  const fy = sy - iy;
+
+  // Hash-based pseudo-random at each lattice corner (deterministic from position + seed)
+  const hash = (cx: number, cy: number) => {
+    let h = (Math.imul(cx + seed, 374761393) + Math.imul(cy + seed * 7, 668265263)) >>> 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+
+  const v00 = hash(ix, iy);
+  const v10 = hash(ix + 1, iy);
+  const v01 = hash(ix, iy + 1);
+  const v11 = hash(ix + 1, iy + 1);
+
+  // Smooth interpolation (hermite)
+  const sfx = fx * fx * (3 - 2 * fx);
+  const sfy = fy * fy * (3 - 2 * fy);
+
+  const top = v00 + (v10 - v00) * sfx;
+  const bot = v01 + (v11 - v01) * sfx;
+  return top + (bot - top) * sfy;
+}
+
+/**
+ * Assign terrain types to Floor tiles using overlapping noise fields.
+ * Creates patches of Grass, Dirt, and Stone that blend naturally.
+ * Some tiles remain as Floor (brick/cobble) for variety.
+ */
+function assignTerrain(tiles: TileType[][], width: number, height: number, rng: () => number): void {
+  // Use rng to create unique seeds for each noise layer
+  const seedA = Math.floor(rng() * 100000);
+  const seedB = Math.floor(rng() * 100000);
+  const seedC = Math.floor(rng() * 100000);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (tiles[y][x] !== TileType.Floor) continue;
+
+      // Layer noise at different frequencies for organic patches
+      const grassNoise = valueNoise(x, y, 0.25, rng, seedA) * 0.6
+                       + valueNoise(x, y, 0.5, rng, seedA + 1000) * 0.3
+                       + valueNoise(x, y, 1.0, rng, seedA + 2000) * 0.1;
+
+      const dirtNoise  = valueNoise(x, y, 0.2, rng, seedB) * 0.6
+                       + valueNoise(x, y, 0.45, rng, seedB + 1000) * 0.3
+                       + valueNoise(x, y, 0.9, rng, seedB + 2000) * 0.1;
+
+      const stoneNoise = valueNoise(x, y, 0.3, rng, seedC) * 0.6
+                       + valueNoise(x, y, 0.6, rng, seedC + 1000) * 0.3
+                       + valueNoise(x, y, 1.2, rng, seedC + 2000) * 0.1;
+
+      // Each biome "wins" if its noise is above a threshold
+      // and higher than the others. Floor (brick) stays as default.
+      const threshold = 0.48;
+
+      if (grassNoise > threshold && grassNoise >= dirtNoise && grassNoise >= stoneNoise) {
+        tiles[y][x] = TileType.Grass;
+      } else if (dirtNoise > threshold && dirtNoise >= grassNoise && dirtNoise >= stoneNoise) {
+        tiles[y][x] = TileType.Dirt;
+      } else if (stoneNoise > threshold && stoneNoise >= grassNoise && stoneNoise >= dirtNoise) {
+        tiles[y][x] = TileType.Stone;
+      }
+      // else: stays as TileType.Floor (brick)
+    }
+  }
 }
