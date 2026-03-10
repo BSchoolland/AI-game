@@ -4,6 +4,26 @@ export enum TileType {
   Floor = 0,
   Wall = 1,
   Door = 2,
+  Grass = 3,
+  Dirt = 4,
+  Stone = 5,
+}
+
+/** All tile types the player can walk on. */
+export function isWalkableTile(tile: TileType): boolean {
+  return tile === TileType.Floor
+    || tile === TileType.Door
+    || tile === TileType.Grass
+    || tile === TileType.Dirt
+    || tile === TileType.Stone;
+}
+
+/** All tile types that count as "floor" for generation purposes. */
+export function isFloorLike(tile: TileType): boolean {
+  return tile === TileType.Floor
+    || tile === TileType.Grass
+    || tile === TileType.Dirt
+    || tile === TileType.Stone;
 }
 
 export interface LanternData {

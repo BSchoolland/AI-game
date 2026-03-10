@@ -1,4 +1,4 @@
-import { TileType, type GridPosition, type RoomData } from "shared";
+import { TileType, isWalkableTile, type GridPosition, type RoomData } from "shared";
 
 export class Room {
   readonly data: RoomData;
@@ -23,8 +23,7 @@ export class Room {
   }
 
   isWalkable(pos: GridPosition): boolean {
-    const tile = this.getTile(pos);
-    return tile === TileType.Floor || tile === TileType.Door;
+    return isWalkableTile(this.getTile(pos));
   }
 
   /** Light the lantern at `pos` if one exists and is unlit. Returns true if a lantern was lit. */
