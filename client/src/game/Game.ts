@@ -1,18 +1,17 @@
 import type { Application } from "pixi.js";
-import { Direction, TileType, directionToDelta, type GridPosition } from "shared";
+import { TileType, type GridPosition } from "shared";
 import { Player, type Enemy, type Entity } from "./Entity.js";
 import { SlimeEnemy } from "./enemies/SlimeEnemy.js";
 import { TrackerEnemy } from "./enemies/TrackerEnemy.js";
 import { WispEnemy } from "./enemies/WispEnemy.js";
-import type { InputProvider } from "./InputManager.js";
-import { KeyboardInputProvider } from "./InputManager.js";
-import { InventoryUI } from "./InventoryUI.js";
 import { Renderer } from "./Renderer.js";
 import { generateRoom } from "./mapgen.js";
 import { MAP_PRESETS } from "./mapPresets.js";
 import { Room } from "./Room.js";
 import { TurnManager } from "./TurnManager.js";
-import { findFullPath } from "./pathfinding.js";
+import { findFullPath, getReachableTiles } from "./pathfinding.js";
+import { ActionTracker } from "./ActionTracker.js";
+import { createFighterInventory, createWizardInventory, createHealerInventory } from "./Inventory.js";
 
 /** Roll a random ambient light level: 25% dark (0), 50% normal (0.3), 25% bright (0.5). */
 function rollAmbientLight(): number {
@@ -22,124 +21,340 @@ function rollAmbientLight(): number {
   return 0.5;
 }
 
-type GameMode = "move" | "attack";
-
 export class Game {
   private app: Application;
   private renderer: Renderer;
   private turnManager: TurnManager;
-  private input: InputProvider;
-  private cursorPos: GridPosition;
-  private plannedPath: GridPosition[] = [];
-  private gameMode: GameMode = "move";
-  private attackTarget: Enemy | null = null;
+  private players: Player[];
+  private selectedCharacter: Player | null = null;
+  private actionTracker: ActionTracker;
+  private animating = false;
   private gameOver = false;
+  private endTurnConfirmPending = false;
   private level = 1;
-
-  /** True when waiting for the player to pick a follow-up attack target after moving. */
-  private awaitingFollowUp = false;
-
-  private inventoryUI: InventoryUI;
 
   private constructor(
     app: Application,
     renderer: Renderer,
     turnManager: TurnManager,
-    input: InputProvider,
-    cursorPos: GridPosition,
-    inventoryUI: InventoryUI,
+    players: Player[],
+    actionTracker: ActionTracker,
   ) {
     this.app = app;
     this.renderer = renderer;
     this.turnManager = turnManager;
-    this.input = input;
-    this.cursorPos = cursorPos;
-    this.inventoryUI = inventoryUI;
+    this.players = players;
+    this.actionTracker = actionTracker;
   }
 
-  static create(app: Application, inputProvider?: InputProvider): Game {
+  static create(app: Application): Game {
     const roomData = generateRoom({
-      width: 40,
-      height: 22,
+      width: 30,
+      height: 17,
       ...MAP_PRESETS.openCaves,
       seed: Date.now(),
     });
     const room = new Room(roomData);
     const spawns = room.data.spawns;
 
-    const player = new Player(spawns[0]);
+    // Create 3 player characters near the first spawn point
+    const playerSpawns = Game.findNearbySpawns(spawns[0], 3, room, []);
+    const fighter = new Player(playerSpawns[0], createFighterInventory(), "Fighter", 0xe94560);
+    const wizard = new Player(playerSpawns[Math.min(1, playerSpawns.length - 1)], createWizardInventory(), "Wizard", 0x4488ff);
+    const healer = new Player(playerSpawns[Math.min(2, playerSpawns.length - 1)], createHealerInventory(), "Healer", 0x44cc66);
+    const players = [fighter, wizard, healer];
+
     const enemies = Game.spawnEnemies(spawns.slice(1));
-
-    const turnManager = new TurnManager(room, player, enemies);
+    const turnManager = new TurnManager(room, players, enemies);
     const renderer = new Renderer(app);
-    const input = inputProvider ?? new KeyboardInputProvider();
+    const actionTracker = new ActionTracker();
 
-    const inventoryUI = new InventoryUI(
-      player,
-      () => {
-        renderer.updateHud(turnManager);
-        renderer.updateHealthDisplays(turnManager.allEntities);
-      },
-      () => {}, // placeholder — replaced after game is constructed
-    );
-    renderer.addOverlayChild(inventoryUI.container);
-
-    const game = new Game(app, renderer, turnManager, input, { ...player.pos }, inventoryUI);
-
-    // Wire gear-change callback: consumes the player's turn
-    inventoryUI.onGearChange = () => game.handleGearChangeTurn();
+    const game = new Game(app, renderer, turnManager, players, actionTracker);
 
     turnManager.onPlayerDeath = () => {
       game.gameOver = true;
-      game.input.disable();
+      game.renderer.setClickEnabled(false);
       renderer.showGameOver();
     };
 
-    // Wire input
-    input.onAction(async (action) => {
-      if (game.gameOver) return;
-      if (action === "inventory") {
-        game.handleInventoryToggle();
-        return;
-      }
-      if (game.inventoryUI.isOpen) return; // block game input while inventory is open
-      if (action === "confirm") {
-        await game.handleConfirm();
-      } else if (action === "skip") {
-        await game.handleSkipTurn();
-      } else {
-        game.handleDirection(action);
-      }
-    });
+    // Wire click handler
+    renderer.onGridClick((pos) => game.handleGridClick(pos));
 
-    // Initial draw
+    // Initial setup
+    actionTracker.resetForTurn(players);
+    turnManager.beginTurn();
+
     renderer.setAmbientLight(rollAmbientLight());
     renderer.refresh(room, turnManager);
-    game.drawPreview();
+    renderer.updateHud(turnManager, actionTracker);
+
+    // Show End Turn button
+    renderer.showEndTurnButton(() => game.handleEndTurn());
+    renderer.repositionEndTurnButton();
+    renderer.updateEndTurnButton(actionTracker.allSpent());
 
     return game;
   }
 
   // ==========================================================================
-  // Player Attack Visual Flow
+  // Click Handling
   // ==========================================================================
 
-  /** Full player attack flow with visuals: lunge → damage. */
-  private async playerAttackFlow(target: Entity): Promise<void> {
-    // Compute attack (sync — deterministic, always hits)
-    const result = this.turnManager.playerAttack(target);
+  private handleGridClick(pos: GridPosition): void {
+    if (this.animating || this.gameOver) return;
+    this.endTurnConfirmPending = false;
 
-    // Animate lunge + damage popup
-    await this.renderer.animateAttackLunge(this.turnManager.player, result);
+    const room = this.turnManager.room;
+    // Ignore clicks outside the map
+    if (pos.x < 0 || pos.y < 0 || pos.x >= room.width || pos.y >= room.height) return;
 
-    this.renderer.updateHealthDisplays(this.turnManager.allEntities);
+    // What's at the clicked position?
+    const clickedPlayer = this.getLivingPlayerAt(pos);
+    const clickedEnemy = this.getEnemyAt(pos);
+
+    if (!this.selectedCharacter) {
+      // No selection: click player to select
+      if (clickedPlayer) {
+        this.selectCharacter(clickedPlayer);
+      }
+      return;
+    }
+
+    const selected = this.selectedCharacter;
+
+    // Click same character → deselect
+    if (clickedPlayer === selected) {
+      this.deselect();
+      return;
+    }
+
+    // Click different player → switch selection
+    if (clickedPlayer) {
+      this.selectCharacter(clickedPlayer);
+      return;
+    }
+
+    const actions = this.actionTracker.get(selected.id);
+    if (!actions) return;
+
+    // Click adjacent enemy + has attack → attack
+    if (clickedEnemy && actions.hasAttack && selected.isAdjacentTo(pos)) {
+      this.executeAttack(selected, clickedEnemy);
+      return;
+    }
+
+    // Click walkable empty tile + has moves → move
+    if (!clickedEnemy && room.isWalkable(pos) && actions.hasMove) {
+      this.executeMove(selected, pos);
+      return;
+    }
+
+    // Anything else → deselect
+    this.deselect();
+  }
+
+  // ==========================================================================
+  // Selection
+  // ==========================================================================
+
+  private selectCharacter(player: Player): void {
+    if (player.hp <= 0) return;
+    this.selectedCharacter = player;
+    this.drawSelectionUI(player);
+  }
+
+  private deselect(): void {
+    this.selectedCharacter = null;
+    this.renderer.clearPreview();
+  }
+
+  private drawSelectionUI(player: Player): void {
+    this.renderer.clearPreview();
+    this.renderer.drawSelectionHighlight(player.pos);
+
+    const actions = this.actionTracker.get(player.id);
+    if (!actions) return;
+
+    // Movement range
+    if (actions.hasMove) {
+      const reachable = getReachableTiles(
+        player.pos,
+        actions.maxMoveSteps,
+        this.turnManager.room,
+        this.turnManager.allEntities,
+      );
+      // Exclude the player's own tile from blue highlights
+      const moveTiles = reachable.filter((t) => t.x !== player.pos.x || t.y !== player.pos.y);
+      this.renderer.drawMovementRange(moveTiles);
+    }
+
+    // Attack range (adjacent enemies)
+    if (actions.hasAttack) {
+      const attackTiles: GridPosition[] = [];
+      for (const enemy of this.turnManager.enemies) {
+        if (enemy.hp > 0 && player.isAdjacentTo(enemy.pos)) {
+          attackTiles.push({ ...enemy.pos });
+        }
+      }
+      if (attackTiles.length > 0) {
+        this.renderer.drawAttackRange(attackTiles);
+      }
+    }
+  }
+
+  // ==========================================================================
+  // Execute Move
+  // ==========================================================================
+
+  private async executeMove(player: Player, targetPos: GridPosition): Promise<void> {
+    const path = findFullPath(
+      player.pos,
+      targetPos,
+      this.turnManager.room,
+      this.turnManager.allEntities,
+      1,
+    );
+    if (!path) return;
+
+    const actions = this.actionTracker.get(player.id);
+    if (!actions) return;
+    const steps = path.length - 1; // path includes starting position
+    if (steps > actions.maxMoveSteps) return;
+
+    this.animating = true;
+    this.renderer.setClickEnabled(false);
+    this.renderer.clearPreview();
+
+    this.actionTracker.spendMove(player.id);
+    this.turnManager.movePlayer(player, path);
+
+    // Animate
+    const allEntities = this.turnManager.allEntities;
+    this.renderer.ensureVisuals(allEntities);
+    await this.renderer.animateEntity(player, allEntities);
+
+    // Light lanterns at new position
+    const room = this.turnManager.room;
+    if (room.lightLanternAt(player.pos)) {
+      this.renderer.drawLanternSprites();
+      this.renderer.updateLighting(allEntities);
+    }
+
+    // Clear path and sync
+    player.clearPath();
+    player.path.push({ pos: { ...player.pos }, style: "slide" });
+    this.renderer.syncEntityPositions(allEntities);
+
+    this.animating = false;
+    this.renderer.setClickEnabled(true);
+
+    // Check exit door
+    if (room.getTile(player.pos) === TileType.Door) {
+      this.nextLevel();
+      return;
+    }
+
+    // Auto-spend attack if no adjacent enemies to attack
+    const hasAdjacentEnemy = this.turnManager.enemies.some(
+      (e) => e.hp > 0 && player.isAdjacentTo(e.pos),
+    );
+    if (!hasAdjacentEnemy) {
+      this.actionTracker.spendAttack(player.id);
+    }
+
+    // Re-select to refresh highlights
+    this.selectCharacter(player);
+    this.updateSpentTints();
+    this.renderer.updateHud(this.turnManager, this.actionTracker);
+    this.renderer.updateEndTurnButton(this.actionTracker.allSpent());
+  }
+
+  // ==========================================================================
+  // Execute Attack
+  // ==========================================================================
+
+  private async executeAttack(player: Player, target: Entity): Promise<void> {
+    this.animating = true;
+    this.renderer.setClickEnabled(false);
+
+    this.actionTracker.spendAttack(player.id);
+    const result = this.turnManager.playerAttack(player, target);
+    await this.renderer.animateAttackLunge(player, result);
+
+    // Remove dead enemies
+    this.turnManager.removeDeadEnemies();
+    const allEntities = this.turnManager.allEntities;
+    this.renderer.ensureVisuals(allEntities);
+    this.renderer.updateHealthDisplays(allEntities);
+
+    // Auto-spend attacks for all players if no enemies remain
+    if (this.turnManager.enemies.every((e) => e.hp <= 0)) {
+      for (const p of this.turnManager.livingPlayers) {
+        this.actionTracker.spendAttack(p.id);
+      }
+    }
+
+    this.animating = false;
+    this.renderer.setClickEnabled(true);
+
+    // Re-select to refresh highlights
+    this.selectCharacter(player);
+    this.updateSpentTints();
+    this.renderer.updateHud(this.turnManager, this.actionTracker);
+    this.renderer.updateEndTurnButton(this.actionTracker.allSpent());
+  }
+
+  // ==========================================================================
+  // End Turn
+  // ==========================================================================
+
+  private async handleEndTurn(): Promise<void> {
+    if (this.animating || this.gameOver) return;
+
+    // Warn if actions remain — require a second click to confirm
+    if (!this.actionTracker.allSpent() && !this.endTurnConfirmPending) {
+      this.endTurnConfirmPending = true;
+      this.renderer.flashEndTurnWarning();
+      return;
+    }
+    this.endTurnConfirmPending = false;
+
+    this.animating = true;
+    this.renderer.setClickEnabled(false);
+    this.deselect();
+    this.clearSpentTints();
+
+    // Enemy phase
+    await this.runAndAnimateEnemyTurns();
+
+    // End turn processing
+    this.turnManager.endTurn();
+
+    // Remove dead players from visuals
+    const allEntities = this.turnManager.allEntities;
+    this.renderer.ensureVisuals(allEntities.filter((e) => e.hp > 0));
+    this.renderer.syncEntityPositions(allEntities.filter((e) => e.hp > 0));
+    this.renderer.updateHealthDisplays(allEntities);
+    this.renderer.updateCombatLog(this.turnManager.combat.recentEvents);
+
+    if (this.gameOver) return;
+
+    // Start new turn
+    const livingPlayers = this.turnManager.livingPlayers;
+    this.actionTracker.resetForTurn(livingPlayers);
+    this.turnManager.beginTurn();
+
+    this.renderer.updateHud(this.turnManager, this.actionTracker);
+    this.renderer.updateEndTurnButton(this.actionTracker.allSpent());
+
+    this.animating = false;
+    this.renderer.setClickEnabled(true);
   }
 
   // ==========================================================================
   // Enemy Turn Visual Flow
   // ==========================================================================
 
-  /** Run and animate all enemy turns with interactive defense for player-targeting attacks. */
   private async runAndAnimateEnemyTurns(): Promise<void> {
     const sorted = this.turnManager.getSortedEnemies();
     const allEntities = this.turnManager.allEntities;
@@ -147,322 +362,137 @@ export class Game {
     for (const enemy of sorted) {
       if (enemy.hp <= 0) continue;
 
-      // Run this enemy's game logic (sync)
       const attacks = this.turnManager.runSingleEnemyTurn(enemy);
 
-      // Animate this enemy's movement
       this.renderer.ensureVisuals(allEntities);
       await this.renderer.animateEntity(enemy, allEntities);
 
-      // Handle attacks this enemy made
       for (const attack of attacks) {
         await this.renderer.animateAttackLunge(enemy, attack);
         this.renderer.updateHealthDisplays(allEntities);
       }
 
-      if (this.turnManager.player.hp <= 0) break;
+      if (this.players.every((p) => p.hp <= 0)) break;
     }
   }
-
 
   // ==========================================================================
-  // Input Handling
+  // Level Transition
   // ==========================================================================
 
-  private handleDirection(dir: Direction): void {
-    const delta = directionToDelta(dir);
-    const newCursor: GridPosition = {
-      x: this.cursorPos.x + delta.x,
-      y: this.cursorPos.y + delta.y,
-    };
-    const playerPos = this.turnManager.player.pos;
-
-    // Follow-up mode: cursor constrained to tiles adjacent to player + player tile
-    if (this.awaitingFollowUp) {
-      const distToPlayer =
-        Math.abs(newCursor.x - playerPos.x) + Math.abs(newCursor.y - playerPos.y);
-      if (distToPlayer > 1) return;
-      if (!this.turnManager.room.isWalkable(newCursor)) return;
-
-      this.cursorPos = newCursor;
-
-      const enemyAtCursor = this.turnManager.enemies.find(
-        (e) => e.pos.x === newCursor.x && e.pos.y === newCursor.y,
-      );
-      this.gameMode = "attack";
-      this.attackTarget = enemyAtCursor ?? null;
-      this.drawPreview();
-      return;
-    }
-
-    // Normal mode
-    if (!this.turnManager.room.isWalkable(newCursor)) return;
-
-    const enemyAtCursor = this.turnManager.enemies.find(
-      (e) => e.pos.x === newCursor.x && e.pos.y === newCursor.y,
-    );
-    const isAdjacentToPlayer =
-      Math.abs(newCursor.x - playerPos.x) + Math.abs(newCursor.y - playerPos.y) === 1;
-
-    if (enemyAtCursor && isAdjacentToPlayer) {
-      this.cursorPos = newCursor;
-      this.gameMode = "attack";
-      this.attackTarget = enemyAtCursor;
-      this.plannedPath = [];
-      this.drawPreview();
-      return;
-    }
-
-    if (enemyAtCursor) return;
-
-    const path = findFullPath(
-      playerPos,
-      newCursor,
-      this.turnManager.room,
-      this.turnManager.allEntities,
-      1,
-    );
-    const maxMoveSteps = this.turnManager.player.inventory.getMaxMoveSteps();
-    if (!path || path.length > maxMoveSteps + 1) return;
-
-    this.cursorPos = newCursor;
-    this.plannedPath = path;
-    this.gameMode = "move";
-    this.attackTarget = null;
-    this.drawPreview();
-  }
-
-  private async handleConfirm(): Promise<void> {
-    if (this.awaitingFollowUp) {
-      return this.handleFollowUpConfirm();
-    }
-
-    const player = this.turnManager.player;
-    const room = this.turnManager.room;
-
-    // Reject confirm when cursor is on the player with no move — use skip key instead
-    const isStanding = this.cursorPos.x === player.pos.x && this.cursorPos.y === player.pos.y;
-    if (this.gameMode !== "attack" && isStanding) {
-      this.input.disable();
-      await this.renderer.shakeRejectCursor(this.cursorPos);
-      this.drawPreview();
-      this.input.enable();
-      return;
-    }
-
-    this.input.disable();
-    this.renderer.clearPreview();
-
-    this.turnManager.beginTurn();
-
-    if (this.gameMode === "attack" && this.attackTarget) {
-      // Direct attack from standing position
-      await this.playerAttackFlow(this.attackTarget);
-      this.removeDeadEnemiesAndSync();
-      // Enemy turns
-      await this.runAndAnimateEnemyTurns();
-      this.turnManager.endTurn();
-      this.finishTurnCleanup();
-      return;
-    }
-
-    this.turnManager.movePlayer(this.plannedPath);
-
-    // Animate player movement
-    this.renderer.drawRoom(room);
-    this.renderer.updateHud(this.turnManager);
-    await this.renderer.animateTurn(this.turnManager.allEntities, (entity) => {
-      if (entity !== player) return;
-      if (room.lightLanternAt(player.pos)) {
-        this.renderer.drawLanternSprites();
-        this.renderer.updateLighting(this.turnManager.allEntities);
-      }
-    });
-
-    // Reset player path so it won't replay
-    player.clearPath();
-    player.path.push({ pos: { ...player.pos }, style: "slide" });
-    this.renderer.syncEntityPositions(this.turnManager.allEntities);
-
-    // Check if player reached the exit door
-    if (room.getTile(player.pos) === TileType.Door) {
-      this.nextLevel();
-      return;
-    }
-
-    // Check for follow-up attack opportunity after moving
-    const adjacentEnemies = this.getAdjacentEnemies();
-    if (adjacentEnemies.length > 0) {
-      this.renderer.updateHealthDisplays(this.turnManager.allEntities);
-
-      // Enter follow-up attack mode
-      this.awaitingFollowUp = true;
-      this.cursorPos = { ...adjacentEnemies[0].pos };
-      this.attackTarget = adjacentEnemies[0];
-      this.gameMode = "attack";
-      this.drawPreview();
-      this.input.enable();
-      return;
-    }
-
-    // No follow-up — run enemy turns
-    await this.runAndAnimateEnemyTurns();
-    this.turnManager.endTurn();
-    this.finishTurnCleanup();
-  }
-
-  private async handleFollowUpConfirm(): Promise<void> {
-    this.awaitingFollowUp = false;
-    this.input.disable();
-    this.renderer.clearPreview();
-
-    // Player attacks if targeting an enemy, otherwise skips
-    if (this.gameMode === "attack" && this.attackTarget) {
-      await this.playerAttackFlow(this.attackTarget);
-      this.removeDeadEnemiesAndSync();
-    }
-
-    // Enemy turns
-    await this.runAndAnimateEnemyTurns();
-    this.turnManager.endTurn();
-    this.finishTurnCleanup();
-  }
-
-  /** Skip the player's turn entirely (dedicated key, e.g. period). */
-  private async handleSkipTurn(): Promise<void> {
-    if (this.awaitingFollowUp) {
-      // In follow-up mode, skip means decline the follow-up attack
-      this.awaitingFollowUp = false;
-      this.input.disable();
-      this.renderer.clearPreview();
-
-      await this.runAndAnimateEnemyTurns();
-      this.turnManager.endTurn();
-      this.finishTurnCleanup();
-      return;
-    }
-
-    this.input.disable();
-    this.renderer.clearPreview();
-    this.turnManager.beginTurn();
-
-    // No movement, no attack — just pass
-    await this.runAndAnimateEnemyTurns();
-    this.turnManager.endTurn();
-    this.finishTurnCleanup();
-  }
-
-  /** Gear was changed in inventory — this consumes the player's turn. */
-  private async handleGearChangeTurn(): Promise<void> {
-    this.input.disable();
-    this.renderer.updateHud(this.turnManager);
-    this.renderer.updateHealthDisplays(this.turnManager.allEntities);
-
-    this.turnManager.beginTurn();
-    await this.runAndAnimateEnemyTurns();
-    this.turnManager.endTurn();
-    this.finishTurnCleanup();
-  }
-
-  private handleInventoryToggle(): void {
-    if (!this.inventoryUI.isOpen) {
-      // Lock gear changes if the player has already acted this turn (e.g. follow-up after moving)
-      this.inventoryUI.gearLocked = this.awaitingFollowUp;
-      const { width, height } = this.renderer.getWorldSize();
-      this.inventoryUI.centerIn(width, height);
-    }
-    this.inventoryUI.toggle();
-  }
-
-  /** Remove dead enemies from the game and clean up their visuals immediately. */
-  private removeDeadEnemiesAndSync(): void {
-    this.turnManager.removeDeadEnemies();
-    this.renderer.ensureVisuals(this.turnManager.allEntities);
-  }
-
-  /** Clean up after all animations are done: sync positions, update UI, re-enable input. */
-  private finishTurnCleanup(): void {
-    for (const entity of this.turnManager.allEntities) {
-      entity.clearPath();
-    }
-    this.renderer.syncEntityPositions(this.turnManager.allEntities);
-    this.renderer.updateHealthDisplays(this.turnManager.allEntities);
-    this.renderer.updateCombatLog(this.turnManager.combat.recentEvents);
-    this.renderer.updateHud(this.turnManager);
-
-    if (this.gameOver) return;
-
-    // Reset for next turn
-    this.cursorPos = { ...this.turnManager.player.pos };
-    this.plannedPath = [];
-    this.gameMode = "move";
-    this.attackTarget = null;
-    this.drawPreview();
-    this.input.enable();
-  }
-
-  /** Transition to the next level. Preserves player and inventory. */
   private nextLevel(): void {
     this.level++;
     const roomData = generateRoom({
-      width: 30,
-      height: 20,
+      width: 23,
+      height: 15,
       ...MAP_PRESETS.openCaves,
       seed: Date.now(),
     });
     const room = new Room(roomData);
     const spawns = room.data.spawns;
 
-    // Reuse existing player — preserve inventory. Just reposition and heal.
-    const player = this.turnManager.player;
-    player.pos = { ...spawns[0] };
-    player.hp = player.stats.maxHp;
-    player.clearPath();
+    // Respawn ALL players (including dead ones) at full HP, clustered near first spawn
+    const playerSpawns = Game.findNearbySpawns(spawns[0], this.players.length, room, []);
+    for (let i = 0; i < this.players.length; i++) {
+      const player = this.players[i];
+      player.pos = { ...playerSpawns[Math.min(i, playerSpawns.length - 1)] };
+      player.hp = player.stats.maxHp;
+      player.clearPath();
+    }
 
     const enemies = Game.spawnEnemies(spawns.slice(1));
-
-    this.turnManager = new TurnManager(room, player, enemies);
+    this.turnManager = new TurnManager(room, this.players, enemies);
     this.turnManager.onPlayerDeath = () => {
       this.gameOver = true;
-      this.input.disable();
+      this.renderer.setClickEnabled(false);
       this.renderer.showGameOver();
     };
 
-    this.cursorPos = { ...player.pos };
-    this.plannedPath = [];
-    this.gameMode = "move";
-    this.attackTarget = null;
-    this.awaitingFollowUp = false;
+    this.selectedCharacter = null;
+    this.actionTracker.resetForTurn(this.players);
+    this.turnManager.beginTurn();
 
     this.renderer.setAmbientLight(rollAmbientLight());
     this.renderer.refresh(room, this.turnManager);
-    this.drawPreview();
-    this.input.enable();
+    this.renderer.updateHud(this.turnManager, this.actionTracker);
+    this.renderer.showEndTurnButton(() => this.handleEndTurn());
+    this.renderer.repositionEndTurnButton();
+    this.renderer.updateEndTurnButton(this.actionTracker.allSpent());
+    this.renderer.setClickEnabled(true);
   }
 
-  /** Find living enemies adjacent to the player. */
-  private getAdjacentEnemies(): Enemy[] {
-    const p = this.turnManager.player.pos;
-    return this.turnManager.enemies.filter(
-      (e) => e.hp > 0 && Math.abs(e.pos.x - p.x) + Math.abs(e.pos.y - p.y) === 1,
-    );
-  }
+  // ==========================================================================
+  // Helpers
+  // ==========================================================================
 
-  private drawPreview(): void {
-    this.renderer.clearPreview();
-    if (this.gameMode === "attack") {
-      this.renderer.drawAttackCursor(this.cursorPos, !!this.attackTarget);
-    } else {
-      this.renderer.drawCursor(this.cursorPos);
-      if (this.plannedPath.length >= 2) {
-        this.renderer.drawPathPreview(this.plannedPath);
+  /** Update grey tint on all players based on remaining actions. */
+  private updateSpentTints(): void {
+    for (const player of this.players) {
+      if (player.hp <= 0) continue;
+      const actions = this.actionTracker.get(player.id);
+      if (!actions) {
+        this.renderer.setEntitySpent(player.id, true);
+        continue;
       }
+      const hasUsefulAttack = actions.hasAttack && this.turnManager.enemies.some(
+        (e) => e.hp > 0 && player.isAdjacentTo(e.pos),
+      );
+      const spent = !actions.hasMove && !hasUsefulAttack;
+      this.renderer.setEntitySpent(player.id, spent);
     }
   }
 
-  /** Build the enemy roster from available spawn points. */
+  /** Clear grey tint on all players (call at turn start). */
+  private clearSpentTints(): void {
+    for (const player of this.players) {
+      this.renderer.setEntitySpent(player.id, false);
+    }
+  }
+
+  /** Find `count` walkable positions near `origin`, avoiding occupied tiles. */
+  private static findNearbySpawns(origin: GridPosition, count: number, room: Room, occupied: GridPosition[]): GridPosition[] {
+    const usedKeys = new Set(occupied.map((p) => `${p.x},${p.y}`));
+    const result: GridPosition[] = [];
+    // BFS outward from origin
+    const visited = new Set<string>();
+    const queue: GridPosition[] = [origin];
+    visited.add(`${origin.x},${origin.y}`);
+
+    while (queue.length > 0 && result.length < count) {
+      const pos = queue.shift()!;
+      const key = `${pos.x},${pos.y}`;
+      if (room.isWalkable(pos) && !usedKeys.has(key)) {
+        result.push({ ...pos });
+        usedKeys.add(key);
+      }
+      for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+        const nx = pos.x + dx;
+        const ny = pos.y + dy;
+        const nk = `${nx},${ny}`;
+        if (!visited.has(nk)) {
+          visited.add(nk);
+          if (room.isWalkable({ x: nx, y: ny })) {
+            queue.push({ x: nx, y: ny });
+          }
+        }
+      }
+    }
+    return result;
+  }
+
+  private getLivingPlayerAt(pos: GridPosition): Player | null {
+    return this.players.find(
+      (p) => p.hp > 0 && p.pos.x === pos.x && p.pos.y === pos.y,
+    ) ?? null;
+  }
+
+  private getEnemyAt(pos: GridPosition): Enemy | null {
+    return this.turnManager.enemies.find(
+      (e) => e.hp > 0 && e.pos.x === pos.x && e.pos.y === pos.y,
+    ) ?? null;
+  }
+
   private static spawnEnemies(spawns: GridPosition[]): Enemy[] {
-    // Enemy template order: wisp, slime x3, tracker x2, then trackers for overflow
     const factories: Array<(pos: GridPosition) => Enemy> = [
       (pos) => new WispEnemy(pos),
       (pos) => new SlimeEnemy(pos),
@@ -479,6 +509,6 @@ export class Game {
   }
 
   destroy(): void {
-    this.input.destroy();
+    // No input provider to clean up
   }
 }

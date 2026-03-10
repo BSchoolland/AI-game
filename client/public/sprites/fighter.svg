@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="96" height="96">
+  <!-- Heavy helmet -->
+  <path d="M3.5 7 L4 4 L5 2.5 L8 1.5 L11 2.5 L12 4 L12.5 7" fill="#8b8b8b" stroke="#555" stroke-width="0.5"/>
+  <!-- Helmet crest - red plume -->
+  <path d="M7 1.5 L7.5 0.5 L8.5 0.5 L9 1.5 L8.5 2 L7.5 2 Z" fill="#e94560"/>
+  <rect x="7.5" y="0" width="1" height="1.5" fill="#c13050" rx="0.3"/>
+  <!-- Helmet visor slits -->
+  <rect x="5" y="5" width="2.5" height="1" rx="0.3" fill="#222"/>
+  <rect x="8.5" y="5" width="2.5" height="1" rx="0.3" fill="#222"/>
+  <!-- Eye glow through visor -->
+  <rect x="5.5" y="5.2" width="1.5" height="0.6" rx="0.2" fill="#ff9966" opacity="0.6"/>
+  <rect x="9" y="5.2" width="1.5" height="0.6" rx="0.2" fill="#ff9966" opacity="0.6"/>
+  <!-- Nose guard -->
+  <rect x="7.5" y="4" width="1" height="3.5" fill="#777" rx="0.2"/>
+  <!-- Chin plate -->
+  <path d="M4.5 7 L4.5 9 L5.5 11 L7 12 L9 12 L10.5 11 L11.5 9 L11.5 7" fill="#7a7a7a" stroke="#555" stroke-width="0.5"/>
+  <!-- Jaw rivets -->
+  <circle cx="5.5" cy="8.5" r="0.4" fill="#999"/>
+  <circle cx="10.5" cy="8.5" r="0.4" fill="#999"/>
+  <!-- Neck armor -->
+  <path d="M5 12 L4 13.5 L5 14.5 L11 14.5 L12 13.5 L11 12" fill="#6a6a6a" stroke="#555" stroke-width="0.4"/>
+</svg>

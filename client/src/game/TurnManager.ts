@@ -1,4 +1,4 @@
-import type { Direction, GridPosition } from "shared";
+import type { GridPosition } from "shared";
 import type { Entity, Enemy, Player } from "./Entity.js";
 import type { Room } from "./Room.js";
 import type { TurnContext } from "./TurnContext.js";
@@ -8,16 +8,16 @@ export type TurnCallback = (turnNumber: number) => void;
 
 export class TurnManager {
   readonly room: Room;
-  readonly player: Player;
+  players: Player[];
   enemies: Enemy[];
   readonly combat: CombatSystem;
   private turnNumber = 0;
   private listeners: TurnCallback[] = [];
   onPlayerDeath: (() => void) | null = null;
 
-  constructor(room: Room, player: Player, enemies: Enemy[]) {
+  constructor(room: Room, players: Player[], enemies: Enemy[]) {
     this.room = room;
-    this.player = player;
+    this.players = players;
     this.enemies = enemies;
     this.combat = new CombatSystem();
   }
@@ -27,7 +27,11 @@ export class TurnManager {
   }
 
   get allEntities(): Entity[] {
-    return [this.player, ...this.enemies];
+    return [...this.players, ...this.enemies];
+  }
+
+  get livingPlayers(): Player[] {
+    return this.players.filter((p) => p.hp > 0);
   }
 
   onTurnEnd(cb: TurnCallback): void {
@@ -39,7 +43,6 @@ export class TurnManager {
   /** Phase 0: Snapshot all entity starting positions and clear turn events. */
   beginTurn(): void {
     this.combat.clearTurnEvents();
-    // Give CombatSystem room/entity context for item hooks
     this.combat.room = this.room;
     this.combat.entities = this.allEntities;
 
@@ -48,36 +51,34 @@ export class TurnManager {
       entity.path.push({ pos: { ...entity.pos }, style: "slide" });
     }
 
-    // Fire onTurnStart hooks for player items
-    const hookCtx = { owner: this.player, room: this.room, entities: this.allEntities, combat: this.combat };
-    for (const item of this.player.getEquippedItems()) {
-      item.hooks?.onTurnStart?.(hookCtx);
+    // Fire onTurnStart hooks for all player items
+    for (const player of this.livingPlayers) {
+      const hookCtx = { owner: player, room: this.room, entities: this.allEntities, combat: this.combat };
+      for (const item of player.getEquippedItems()) {
+        item.hooks?.onTurnStart?.(hookCtx);
+      }
     }
   }
 
-  /** Phase 1a: Move the player along a pre-computed path. */
-  movePlayer(path: GridPosition[]): void {
+  /** Move a player along a pre-computed path. */
+  movePlayer(player: Player, path: GridPosition[]): void {
     for (let i = 1; i < path.length; i++) {
-      this.player.pos = { ...path[i] };
-      this.player.path.push({ pos: { ...path[i] }, style: "slide" });
+      player.pos = { ...path[i] };
+      player.path.push({ pos: { ...path[i] }, style: "slide" });
     }
   }
 
-  /** Phase 1b: Move the player in a single direction. */
-  movePlayerDir(dir: Direction): void {
-    this.player.tryMove(dir, this.room, this.allEntities);
+  /** Player attacks a target (sync — Game.ts handles visuals). */
+  playerAttack(attacker: Player, target: Entity): AttackResult {
+    return this.combat.attack(attacker, target);
   }
 
-  /** Phase 1c: Player attacks a target (sync — Game.ts handles visuals). */
-  playerAttack(target: Entity): AttackResult {
-    return this.combat.attack(this.player, target);
-  }
-
-  /** Get enemies sorted by distance to player (closest first). */
+  /** Get enemies sorted by distance to nearest living player (closest first). */
   getSortedEnemies(): Enemy[] {
+    const living = this.livingPlayers;
     return [...this.enemies].sort((a, b) => {
-      const da = Math.abs(a.pos.x - this.player.pos.x) + Math.abs(a.pos.y - this.player.pos.y);
-      const db = Math.abs(b.pos.x - this.player.pos.x) + Math.abs(b.pos.y - this.player.pos.y);
+      const da = Math.min(...living.map((p) => Math.abs(a.pos.x - p.pos.x) + Math.abs(a.pos.y - p.pos.y)));
+      const db = Math.min(...living.map((p) => Math.abs(b.pos.x - p.pos.x) + Math.abs(b.pos.y - p.pos.y)));
       return da - db;
     });
   }
@@ -101,10 +102,12 @@ export class TurnManager {
   endTurn(): void {
     this.removeDeadEnemies();
 
-    // Fire onTurnEnd hooks for player items
-    const hookCtx = { owner: this.player, room: this.room, entities: this.allEntities, combat: this.combat };
-    for (const item of this.player.getEquippedItems()) {
-      item.hooks?.onTurnEnd?.(hookCtx);
+    // Fire onTurnEnd hooks for all living player items
+    for (const player of this.livingPlayers) {
+      const hookCtx = { owner: player, room: this.room, entities: this.allEntities, combat: this.combat };
+      for (const item of player.getEquippedItems()) {
+        item.hooks?.onTurnEnd?.(hookCtx);
+      }
     }
 
     // Tick modifier durations on all entities
@@ -117,23 +120,10 @@ export class TurnManager {
       cb(this.turnNumber);
     }
 
-    if (this.player.hp <= 0 && this.onPlayerDeath) {
+    // Game over only if ALL players are dead
+    if (this.players.every((p) => p.hp <= 0) && this.onPlayerDeath) {
       this.onPlayerDeath();
     }
-  }
-
-  // === Convenience one-shot methods (for simple flows) ===
-
-  submitPlayerAction(action: Direction | "wait"): void {
-    this.beginTurn();
-    if (action !== "wait") {
-      this.movePlayerDir(action);
-    }
-  }
-
-  submitPlayerPath(path: GridPosition[]): void {
-    this.beginTurn();
-    this.movePlayer(path);
   }
 }
 

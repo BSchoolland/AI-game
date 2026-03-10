@@ -2,6 +2,53 @@ import { Direction, directionToDelta, type GridPosition } from "shared";
 import type { Room } from "./Room.js";
 import type { Entity } from "./Entity.js";
 
+/**
+ * BFS flood-fill from `from`, up to `maxSteps` moves, respecting walls and entity collision.
+ * Returns all reachable positions (including `from`).
+ */
+export function getReachableTiles(
+  from: GridPosition,
+  maxSteps: number,
+  room: Room,
+  entities: Entity[],
+): GridPosition[] {
+  const occupied = new Set<string>();
+  for (const e of entities) {
+    if (e.pos.x === from.x && e.pos.y === from.y) continue;
+    occupied.add(`${e.pos.x},${e.pos.y}`);
+  }
+
+  const visited = new Map<string, number>(); // key -> distance
+  const queue: Array<{ pos: GridPosition; dist: number }> = [];
+  const startKey = `${from.x},${from.y}`;
+  visited.set(startKey, 0);
+  queue.push({ pos: { ...from }, dist: 0 });
+
+  const result: GridPosition[] = [{ ...from }];
+
+  while (queue.length > 0) {
+    const { pos, dist } = queue.shift()!;
+    if (dist >= maxSteps) continue;
+
+    for (const dir of [Direction.Up, Direction.Down, Direction.Left, Direction.Right]) {
+      const delta = directionToDelta(dir);
+      const nx = pos.x + delta.x;
+      const ny = pos.y + delta.y;
+      const key = `${nx},${ny}`;
+
+      if (visited.has(key)) continue;
+      if (!room.isWalkable({ x: nx, y: ny })) continue;
+      if (occupied.has(key)) continue;
+
+      visited.set(key, dist + 1);
+      result.push({ x: nx, y: ny });
+      queue.push({ pos: { x: nx, y: ny }, dist: dist + 1 });
+    }
+  }
+
+  return result;
+}
+
 interface Node {
   x: number;
   y: number;

@@ -9,7 +9,7 @@ import {
 import type { Room } from "./Room.js";
 import type { TurnContext } from "./TurnContext.js";
 import { findPath } from "./pathfinding.js";
-import { Inventory, createStartingInventory } from "./Inventory.js";
+import { Inventory } from "./Inventory.js";
 import { type StatModifier, type ModifierContext, type ItemHooks, resolveStat, tickModifiers } from "./Modifiers.js";
 import type { Item } from "./Inventory.js";
 
@@ -239,11 +239,11 @@ export class Entity {
 export class Player extends Entity {
   readonly inventory: Inventory;
 
-  constructor(pos: GridPosition, inventory?: Inventory) {
-    const inv = inventory ?? createStartingInventory();
-    const baseStats = inv.getBaseStats();
-    super("player", pos, baseStats, 0xe94560);
-    this.inventory = inv;
+  constructor(pos: GridPosition, inventory: Inventory, name?: string, color?: number) {
+    const baseStats = inventory.getBaseStats();
+    if (name) baseStats.name = name;
+    super("player", pos, baseStats, color ?? 0xe94560);
+    this.inventory = inventory;
     this.syncModifiersFromGear();
     // Start at full HP
     this.hp = this.stats.maxHp;

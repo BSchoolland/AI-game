@@ -9,9 +9,14 @@ import type { EntityId, GridPosition, LanternData, LightSource } from "shared";
 
 import { TILE_SIZE } from "./constants.js";
 
+import type { ActionTracker } from "./ActionTracker.js";
+
 /** Map entity name → SVG sprite path. */
 const ENTITY_SPRITES: Record<string, string> = {
   Player: "/sprites/player.svg",
+  Fighter: "/sprites/fighter.svg",
+  Wizard: "/sprites/wizard.svg",
+  Healer: "/sprites/healer.svg",
   Slime: "/sprites/slime.svg",
   Wisp: "/sprites/wisp.svg",
   Tracker: "/sprites/tracker.svg",
@@ -98,6 +103,16 @@ export class Renderer {
   private hudLayer: Container;
   private turnText: Text;
   private hpText: Text;
+  private playerHudTexts: Text[] = [];
+
+  /** Click handling state. */
+  private clickEnabled = true;
+  private gridClickCallback: ((pos: GridPosition) => void) | null = null;
+
+  /** End Turn button. */
+  private endTurnContainer: Container | null = null;
+  private endTurnBg: Graphics | null = null;
+  private endTurnText: Text | null = null;
 
   /** World dimensions in pixels (set when room is drawn). */
   private worldWidth = 0;
@@ -764,14 +779,40 @@ export class Renderer {
     this.cursorLayer.clear();
   }
 
-  updateHud(turnManager: TurnManager): void {
+  updateHud(turnManager: TurnManager, actionTracker?: ActionTracker): void {
     this.turnText.text = `Turn: ${turnManager.turn}`;
-    const player = turnManager.player;
-    const p = player.stats;
-    const inv = player.inventory;
-    const weapon = inv.equipped.weapon?.name ?? "Unarmed";
-    const armor = inv.equipped.armor?.name ?? "None";
-    this.hpText.text = `HP: ${p.hp}/${p.maxHp}  ${weapon} | ${armor}`;
+
+    // Remove old per-player HUD texts
+    for (const t of this.playerHudTexts) {
+      this.hudLayer.removeChild(t);
+    }
+    this.playerHudTexts = [];
+
+    // Single-line fallback hidden
+    this.hpText.text = "";
+
+    let y = 20;
+    for (const player of turnManager.players) {
+      const s = player.stats;
+      const inv = player.inventory;
+      const weapon = inv.equipped.weapon?.name ?? "Unarmed";
+      const armor = inv.equipped.armor?.name ?? "None";
+      const actions = actionTracker?.get(player.id);
+      const actStr = actions
+        ? `  Mv:${actions.hasMove ? actions.maxMoveSteps : "-"} Atk:${actions.hasAttack ? "Y" : "-"}`
+        : "";
+      const dead = player.hp <= 0 ? " [DEAD]" : "";
+      const line = `${s.name}: ${s.hp}/${s.maxHp} HP  ${weapon} | ${armor}${actStr}${dead}`;
+      const color = player.hp <= 0 ? 0x666666 : 0xffffff;
+      const text = new Text({
+        text: line,
+        style: { fill: color, fontSize: 12, fontFamily: "monospace" },
+      });
+      text.position.set(8, y);
+      this.hudLayer.addChild(text);
+      this.playerHudTexts.push(text);
+      y += 16;
+    }
   }
 
   /** Add a persistent UI child (survives refresh). For inventory overlay, etc. */
@@ -1076,6 +1117,169 @@ export class Renderer {
     text.anchor.set(0.5);
     text.position.set(this.worldWidth / 2, this.worldHeight / 2);
     this.overlayLayer.addChild(text);
+  }
+
+  // === Click Infrastructure ===
+
+  /** Convert screen coordinates to grid position, accounting for world container transform. */
+  screenToGrid(screenX: number, screenY: number): GridPosition | null {
+    const wc = this.worldContainer;
+    const scale = wc.scale.x;
+    if (scale === 0) return null;
+    const localX = (screenX - wc.position.x) / scale;
+    const localY = (screenY - wc.position.y) / scale;
+    const gx = Math.floor(localX / TILE_SIZE);
+    const gy = Math.floor(localY / TILE_SIZE);
+    if (gx < 0 || gy < 0 || localX < 0 || localY < 0) return null;
+    return { x: gx, y: gy };
+  }
+
+  /** Register a click handler that receives grid positions. */
+  onGridClick(callback: (pos: GridPosition) => void): void {
+    this.gridClickCallback = callback;
+    this.app.stage.eventMode = "static";
+    this.app.stage.hitArea = this.app.screen;
+    this.app.stage.on("pointerdown", (event) => {
+      if (!this.clickEnabled) return;
+      const pos = this.screenToGrid(event.globalX, event.globalY);
+      if (pos && this.gridClickCallback) {
+        this.gridClickCallback(pos);
+      }
+    });
+  }
+
+  /** Toggle whether clicks are processed. */
+  setClickEnabled(enabled: boolean): void {
+    this.clickEnabled = enabled;
+  }
+
+  // === Selection & Range Drawing ===
+
+  /** Draw a bright cyan border around the selected character's tile. */
+  drawSelectionHighlight(pos: GridPosition): void {
+    const px = pos.x * TILE_SIZE;
+    const py = pos.y * TILE_SIZE;
+    this.cursorLayer
+      .rect(px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2)
+      .stroke({ width: 3, color: 0x00ffff, alpha: 0.9 });
+  }
+
+  /** Draw translucent blue fill on reachable tiles. */
+  drawMovementRange(tiles: GridPosition[]): void {
+    for (const tile of tiles) {
+      const px = tile.x * TILE_SIZE;
+      const py = tile.y * TILE_SIZE;
+      this.cursorLayer
+        .rect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4)
+        .fill({ color: 0x4488ff, alpha: 0.2 });
+    }
+  }
+
+  /** Draw translucent red fill on attackable tiles. */
+  drawAttackRange(tiles: GridPosition[]): void {
+    for (const tile of tiles) {
+      const px = tile.x * TILE_SIZE;
+      const py = tile.y * TILE_SIZE;
+      this.cursorLayer
+        .rect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4)
+        .fill({ color: 0xff4444, alpha: 0.25 });
+      this.cursorLayer
+        .rect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4)
+        .stroke({ width: 1, color: 0xff4444, alpha: 0.5 });
+    }
+  }
+
+  // === End Turn Button ===
+
+  /** Show a persistent End Turn button in the bottom-right area. */
+  showEndTurnButton(onClick: () => void): void {
+    if (this.endTurnContainer) {
+      this.actionButtonContainer.removeChild(this.endTurnContainer);
+    }
+
+    const btnWidth = 120;
+    const btnHeight = 32;
+    const container = new Container();
+    container.position.set(this.worldWidth - btnWidth - 16, this.worldHeight - btnHeight - 16);
+    container.eventMode = "static";
+    container.cursor = "pointer";
+
+    const bg = new Graphics();
+    bg.roundRect(0, 0, btnWidth, btnHeight, 4).fill({ color: 0x882222, alpha: 0.9 });
+    bg.roundRect(0, 0, btnWidth, btnHeight, 4).stroke({ width: 2, color: 0xaa4444 });
+    container.addChild(bg);
+
+    const text = new Text({
+      text: "End Turn",
+      style: { fill: 0xffffff, fontSize: 12, fontFamily: "monospace", fontWeight: "bold" },
+    });
+    text.anchor.set(0.5);
+    text.position.set(btnWidth / 2, btnHeight / 2);
+    container.addChild(text);
+
+    this.endTurnText = text;
+
+    container.on("pointerdown", (event) => {
+      event.stopPropagation();
+      onClick();
+    });
+
+    this.actionButtonContainer.addChild(container);
+    this.endTurnContainer = container;
+    this.endTurnBg = bg;
+  }
+
+  /** Update End Turn button color based on whether all actions are spent. */
+  updateEndTurnButton(allSpent: boolean): void {
+    if (!this.endTurnBg || !this.endTurnContainer || !this.endTurnText) return;
+    this.endTurnBg.clear();
+    const btnWidth = 120;
+    const btnHeight = 32;
+    if (allSpent) {
+      this.endTurnBg.roundRect(0, 0, btnWidth, btnHeight, 4).fill({ color: 0x224488, alpha: 0.9 });
+      this.endTurnBg.roundRect(0, 0, btnWidth, btnHeight, 4).stroke({ width: 2, color: 0x4488cc });
+      this.endTurnText.text = "End Turn";
+    } else {
+      this.endTurnBg.roundRect(0, 0, btnWidth, btnHeight, 4).fill({ color: 0x882222, alpha: 0.9 });
+      this.endTurnBg.roundRect(0, 0, btnWidth, btnHeight, 4).stroke({ width: 2, color: 0xaa4444 });
+      this.endTurnText.text = "End Turn";
+    }
+  }
+
+  /** Briefly flash the End Turn button with a warning message. */
+  flashEndTurnWarning(): void {
+    if (!this.endTurnBg || !this.endTurnText) return;
+    const btnWidth = 120;
+    const btnHeight = 32;
+    const origText = this.endTurnText.text;
+    this.endTurnText.text = "Actions left!";
+    this.endTurnBg.clear();
+    this.endTurnBg.roundRect(0, 0, btnWidth, btnHeight, 4).fill({ color: 0xaa4400, alpha: 0.95 });
+    this.endTurnBg.roundRect(0, 0, btnWidth, btnHeight, 4).stroke({ width: 2, color: 0xff6622 });
+    setTimeout(() => {
+      if (!this.endTurnText || !this.endTurnBg) return;
+      this.endTurnText.text = origText;
+      // Restore to dull red (not all spent since we only flash when actions remain)
+      this.endTurnBg.clear();
+      this.endTurnBg.roundRect(0, 0, btnWidth, btnHeight, 4).fill({ color: 0x882222, alpha: 0.9 });
+      this.endTurnBg.roundRect(0, 0, btnWidth, btnHeight, 4).stroke({ width: 2, color: 0xaa4444 });
+    }, 1000);
+  }
+
+  /** Reposition the End Turn button (call after room/world size changes). */
+  repositionEndTurnButton(): void {
+    if (!this.endTurnContainer) return;
+    const btnWidth = 120;
+    const btnHeight = 32;
+    this.endTurnContainer.position.set(this.worldWidth - btnWidth - 16, this.worldHeight - btnHeight - 16);
+  }
+
+  /** Tint an entity grey (spent) or reset to normal. */
+  setEntitySpent(entityId: EntityId, spent: boolean): void {
+    const visual = this.entityVisuals.get(entityId);
+    if (!visual) return;
+    visual.graphics.tint = spent ? 0x666666 : 0xffffff;
+    visual.container.alpha = spent ? 0.7 : 1;
   }
 
   /** Full redraw — call after each turn. */

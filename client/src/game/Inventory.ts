@@ -1,6 +1,6 @@
 import type { EntityStats } from "shared";
 import type { StatModifier, ItemHooks } from "./Modifiers.js";
-import { createSword, createDagger, createGreataxe, createShield, createLightArmor, createHeavyArmor, createHealthPotion } from "./items/index.js";
+import { createSword, createDagger, createShield, createLightArmor, createHeavyArmor } from "./items/index.js";
 
 export type GearSlot = "weapon" | "shield" | "armor";
 
@@ -100,21 +100,28 @@ export class Inventory {
   }
 }
 
-/** Create the starting inventory with default gear equipped. */
-export function createStartingInventory(): Inventory {
+/** Fighter preset: Sword + Shield + Heavy Armor (tanky, 2 move steps due to armor penalty). */
+export function createFighterInventory(): Inventory {
   const inv = new Inventory();
+  inv.equipped.weapon = createSword();
+  inv.equipped.shield = createShield();
+  inv.equipped.armor = createHeavyArmor();
+  return inv;
+}
 
-  // Equip starting gear directly
+/** Wizard preset: Dagger + Light Armor, no shield (fragile, fast, 3 move steps). */
+export function createWizardInventory(): Inventory {
+  const inv = new Inventory();
+  inv.equipped.weapon = createDagger();
+  inv.equipped.armor = createLightArmor();
+  return inv;
+}
+
+/** Healer preset: Sword + Shield + Light Armor (balanced, 3 move steps). */
+export function createHealerInventory(): Inventory {
+  const inv = new Inventory();
   inv.equipped.weapon = createSword();
   inv.equipped.shield = createShield();
   inv.equipped.armor = createLightArmor();
-
-  // Backpack items
-  inv.backpack.push(createDagger());
-  inv.backpack.push(createGreataxe());
-  inv.backpack.push(createHeavyArmor());
-  inv.backpack.push(createHealthPotion());
-  inv.backpack.push(createHealthPotion());
-
   return inv;
 }
